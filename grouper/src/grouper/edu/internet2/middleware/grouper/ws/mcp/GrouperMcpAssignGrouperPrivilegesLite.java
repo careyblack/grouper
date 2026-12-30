@@ -30,6 +30,7 @@ import edu.internet2.middleware.grouper.util.GrouperUtil;
 import edu.internet2.middleware.grouper.ws.GrouperServiceLogic;
 import edu.internet2.middleware.grouper.ws.coresoap.WsAssignGrouperPrivilegesLiteResult;
 import edu.internet2.middleware.grouper.ws.coresoap.WsSubjectLookup;
+import edu.internet2.middleware.subject.Subject;
 
 /**
  * MCP tool handler for assigning or removing privileges on a Grouper group or stem.
@@ -52,9 +53,10 @@ public class GrouperMcpAssignGrouperPrivilegesLite {
     ObjectNode tool = objectMapper.createObjectNode();
     tool.put("name", "privilege_assign");
     tool.put("description",
-        "Assign or remove a privilege on a Grouper group or stem for a subject. "
-        + "Specify the subject, the group or stem, the privilege type and name, "
-        + "and whether to grant (allowed=true) or revoke (allowed=false) the privilege.");
+        "Assign or remove a privilege on a Grouper group, stem, or attribute definition for a subject. "
+        + "Specify the subject, one of groupName, stemName or attributeDefName, the privilege type "
+        + "and name, and whether to grant (allowed=true) or revoke (allowed=false) the privilege. "
+        + "Privileges on an attribute definition need ATTR_ADMIN on it.");
 
     ObjectNode inputSchema = objectMapper.createObjectNode();
     inputSchema.put("type", "object");
@@ -82,15 +84,24 @@ public class GrouperMcpAssignGrouperPrivilegesLite {
         + "Mutually exclusive with groupName.");
     properties.set("stemName", stemNameProp);
 
+    ObjectNode attributeDefNameProp = objectMapper.createObjectNode();
+    attributeDefNameProp.put("type", "string");
+    attributeDefNameProp.put("description",
+        "The fully qualified attribute definition name to assign the privilege on "
+        + "(e.g., 'app:myApp:attributes:myAttributeDef'). "
+        + "Mutually exclusive with groupName and stemName. Use privilegeType attrDef.");
+    properties.set("attributeDefName", attributeDefNameProp);
+
     ObjectNode privilegeTypeProp = objectMapper.createObjectNode();
     privilegeTypeProp.put("type", "string");
     ArrayNode privilegeTypeEnum = objectMapper.createArrayNode();
     privilegeTypeEnum.add("access");
     privilegeTypeEnum.add("naming");
+    privilegeTypeEnum.add(GrouperMcpAttributeDefPrivileges.PRIVILEGE_TYPE);
     privilegeTypeProp.set("enum", privilegeTypeEnum);
     privilegeTypeProp.put("description",
         "The privilege type: 'access' for group privileges, "
-        + "'naming' for stem privileges.");
+        + "'naming' for stem privileges, 'attrDef' for attribute definition privileges.");
     properties.set("privilegeType", privilegeTypeProp);
 
     ObjectNode privilegeNameProp = objectMapper.createObjectNode();
@@ -99,7 +110,9 @@ public class GrouperMcpAssignGrouperPrivilegesLite {
         "The specific privilege name to assign or remove. "
         + "For groups (access): read, view, update, admin, optin, optout, "
         + "groupAttrRead, groupAttrUpdate. "
-        + "For stems (naming): stem, create, stemAdmin, stemAttrRead, stemAttrUpdate.");
+        + "For stems (naming): stem, create, stemAdmin, stemAttrRead, stemAttrUpdate. "
+        + "For attribute definitions (attrDef): " + GrouperMcpAttributeDefPrivileges.PRIVILEGE_NAMES
+        + ". attrRead lets the subject read the attribute's values, attrUpdate lets it assign them.");
     properties.set("privilegeName", privilegeNameProp);
 
     ObjectNode allowedProp = objectMapper.createObjectNode();
@@ -162,8 +175,9 @@ public class GrouperMcpAssignGrouperPrivilegesLite {
     String subjectId = wsSubjectLookup.getSubjectId();
     String subjectIdentifier = wsSubjectLookup.getSubjectIdentifier();
     String subjectSourceId = wsSubjectLookup.getSubjectSourceId();
-    if (StringUtils.isBlank(groupName) && StringUtils.isBlank(stemName)) {
-      return buildErrorResult("Either groupName or stemName is required.");
+    String attributeDefName = StringUtils.trimToNull(GrouperUtil.jsonJacksonGetString(arguments, "attributeDefName"));
+    if (StringUtils.isBlank(groupName) && StringUtils.isBlank(stemName) && attributeDefName == null) {
+      return buildErrorResult("One of groupName, stemName or attributeDefName is required.");
     }
     if (StringUtils.isBlank(privilegeTypeString)) {
       return buildErrorResult("privilegeType is required.");
@@ -172,35 +186,71 @@ public class GrouperMcpAssignGrouperPrivilegesLite {
       return buildErrorResult("privilegeName is required.");
     }
 
-    // block modifications to protected system groups and stems
-    if (StringUtils.isNotBlank(groupName)
-        && GrouperMcpProtectedResources.isProtectedGroupName(groupName)) {
-      return buildErrorResult(
-          GrouperMcpProtectedResources.buildProtectedGroupError(groupName));
-    }
-    if (StringUtils.isNotBlank(stemName)
-        && GrouperMcpProtectedResources.isProtectedStemName(stemName)) {
-      return buildErrorResult(
-          GrouperMcpProtectedResources.buildProtectedStemError(stemName));
+    boolean attrDefPrivilegeType = GrouperMcpAttributeDefPrivileges.isAttributeDefPrivilegeType(privilegeTypeString);
+    if (attributeDefName != null || attrDefPrivilegeType) {
+      if (attributeDefName == null) {
+        return buildErrorResult("attributeDefName is required for privilegeType attrDef.");
+      }
+      if (StringUtils.isNotBlank(groupName) || StringUtils.isNotBlank(stemName)) {
+        return buildErrorResult("Give only one of groupName, stemName or attributeDefName.");
+      }
+      if (!attrDefPrivilegeType) {
+        return buildErrorResult("privilegeType must be attrDef with attributeDefName.");
+      }
+      try {
+        GrouperMcpAttributeDefPrivileges.Result result = GrouperMcpAttributeDefPrivileges.assign(
+            authUser, attributeDefName, wsSubjectLookup, subjectIdOrIdentifier, privilegeNameString, allowed);
+        return result.isError() ? buildErrorResult(result.getText()) : buildSuccessResult(result.getText());
+      } catch (Exception e) {
+        LOG.error("Error assigning attribute definition privilege", e);
+        return buildErrorResult("Error assigning privilege: " + e.getMessage()
+            + GrouperMcpErrorUtils.stackTraceIfAllowed(authUser, e));
+      }
     }
 
-    // check readwrite scope restrictions (OAuth only)
-    if (authUser.isOAuthAuthenticated()) {
-      if (StringUtils.isNotBlank(groupName)
-          && !authUser.isGroupInReadwriteScope(groupName)) {
-        return buildErrorResult(
-            authUser.buildReadwriteScopeDeniedError("group", groupName));
+    // protected-resource rules and read-write scope on the group or folder the name really
+    // resolves to (it can be an alternate, old, name), see GrouperMcpResolvedTargetGate.  the
+    // write below uses that object's uuid, so the object checked is the object changed
+    String groupUuid = null;
+    String stemUuid = null;
+    if (StringUtils.isNotBlank(groupName)) {
+      GrouperMcpResolvedTargetGate.Target target =
+          GrouperMcpResolvedTargetGate.checkGroupByName(authUser, groupName, false);
+      if (target.getError() != null) {
+        return buildErrorResult(target.getError());
       }
-      if (StringUtils.isNotBlank(stemName)
-          && !authUser.isStemInReadwriteScope(stemName)) {
-        return buildErrorResult(
-            authUser.buildReadwriteScopeDeniedError("folder", stemName));
+      groupUuid = target.getUuid();
+    }
+    if (StringUtils.isNotBlank(stemName)) {
+      GrouperMcpResolvedTargetGate.Target target =
+          GrouperMcpResolvedTargetGate.checkStemByName(authUser, stemName, false);
+      if (target.getError() != null) {
+        return buildErrorResult(target.getError());
       }
-      if (!authUser.isSubjectInReadwriteScope(subjectIdOrIdentifier)) {
-        return buildErrorResult(
-            authUser.buildReadwriteScopeDeniedError("subject", subjectIdOrIdentifier));
+      stemUuid = target.getUuid();
+    }
+
+    // the subject, by source and id, resolved by the same lookup the write is built from
+    String subjectError = GrouperMcpResolvedTargetGate.checkSubjectLookup(
+        authUser, wsSubjectLookup, subjectIdOrIdentifier, false);
+    if (subjectError != null) {
+      return buildErrorResult(subjectError);
+    }
+
+    // when the scope check resolved the subject, pass its id and source rather than the typed
+    // value, so the web service logic cannot resolve the value to a different subject
+    if (authUser.isConsentScopeEnforced() && authUser.isSubjectReadwriteScopeLimited()) {
+      Subject resolvedSubject = wsSubjectLookup.retrieveSubject();
+      if (resolvedSubject != null) {
+        subjectId = resolvedSubject.getId();
+        subjectSourceId = resolvedSubject.getSourceId();
+        subjectIdentifier = null;
       }
     }
+
+    // by uuid when the name resolved; the web service lookup takes the name or the uuid
+    String groupNameForWrite = groupUuid != null ? null : groupName;
+    String stemNameForWrite = stemUuid != null ? null : stemName;
 
     try {
 
@@ -210,8 +260,8 @@ public class GrouperMcpAssignGrouperPrivilegesLite {
       WsAssignGrouperPrivilegesLiteResult wsResult = GrouperServiceLogic.assignGrouperPrivilegesLite(
           GrouperVersion.currentVersion(),
           subjectId, subjectSourceId, subjectIdentifier,
-          groupName, null,  // groupUuid
-          stemName, null,   // stemUuid
+          groupNameForWrite, groupUuid,
+          stemNameForWrite, stemUuid,
           privilegeTypeEnum, privilegeEnum,
           allowed,
           null, null, null,  // actAs

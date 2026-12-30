@@ -19,6 +19,7 @@
  */
 package edu.internet2.middleware.grouper.ui.tags;
 
+import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -449,11 +450,14 @@ public class GrouperUiFunctions {
       subjectId = member.getSubjectId();
       Subject subject = member.getSubject();
 
-      return new GuiSubject(subject).getScreenLabelShort2();
+      // the label is plain text (subject name or the screenLabel2 EL result) and the header
+      // JSPs print this function's result as markup, so escape it here
+      return escapeHtml(new GuiSubject(subject).getScreenLabelShort2());
     } catch (SubjectNotFoundException snfe) {
       GrouperRequestContainer.retrieveFromRequestOrCreate().getCommonRequestContainer().setSubjectId(subjectId);
       try {
-        return TextContainer.retrieveFromRequest().getText().get("guiSubjectNotFound");
+        // the not found text holds the raw subject id of the member
+        return escapeHtml(TextContainer.retrieveFromRequest().getText().get("guiSubjectNotFound"));
       } finally {
         GrouperRequestContainer.retrieveFromRequestOrCreate().getCommonRequestContainer().setSubjectId(null);
       }
@@ -482,7 +486,8 @@ public class GrouperUiFunctions {
     } catch (SubjectNotFoundException snfe) {
       GrouperRequestContainer.retrieveFromRequestOrCreate().getCommonRequestContainer().setSubjectId(subjectId);
       try {
-        return TextContainer.retrieveFromRequest().getText().get("guiSubjectNotFound");
+        // the not found text holds the raw subject id of the member
+        return escapeHtml(TextContainer.retrieveFromRequest().getText().get("guiSubjectNotFound"));
       } finally {
         GrouperRequestContainer.retrieveFromRequestOrCreate().getCommonRequestContainer().setSubjectId(null);
       }
@@ -506,6 +511,29 @@ public class GrouperUiFunctions {
     //probably doesnt need to be escaped, but who knows...
     return GrouperUtil.xmlEscape(StringUtils.defaultString(GrouperUiUtils.dateToString(locale, date)));
 
+  }
+
+  /**
+   * a count for the screen, with the digits grouped the way the browser's locale does it, e.g. 1,234,567.
+   * This is a taglib function rather than a method on a container since an EL method invocation
+   * does uncached reflection over the whole receiving class on every evaluation (GRP-7355)
+   * @param number the count
+   * @return the count, formatted
+   */
+  public static String formatNumber(long number) {
+    Locale locale = GrouperUiFilter.retrieveLocale();
+    return NumberFormat.getIntegerInstance(locale == null ? Locale.getDefault() : locale).format(number);
+  }
+
+  /**
+   * the language of the browser's locale for the html lang attribute, or en if there is no locale.
+   * This is a taglib function rather than ${GrouperUiFilter.retrieveLocale()} since an EL method
+   * invocation does uncached reflection over the whole receiving class on every evaluation (GRP-7355)
+   * @return the language, e.g. en
+   */
+  public static String localeLanguage() {
+    Locale locale = GrouperUiFilter.retrieveLocale();
+    return locale == null ? "en" : locale.getLanguage();
   }
 
   /**

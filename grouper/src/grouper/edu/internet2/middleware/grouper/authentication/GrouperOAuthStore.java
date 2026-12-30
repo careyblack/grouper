@@ -260,10 +260,13 @@ public class GrouperOAuthStore {
    * the client object, so that nothing downstream can persist it. See
    * {@link #retrieveClient(String)}.</p>
    *
-   * <p>A stored secret is decrypted only when it looks like something {@link Morph#encrypt(String)}
-   * produced, so that a row holding a plaintext secret still authenticates. Such rows were
-   * written by the version of Grouper described in {@link #retrieveClient(String)} and are left
-   * as they are, since nothing on this path writes to the database. They can be found
+   * <p>A stored secret is decrypted when it is something {@link Morph#encrypt(String)} produced. A
+   * plaintext secret still authenticates, but only if it is a UUID, the only kind of secret Grouper
+   * generates ({@link #isGeneratedSecret(String)}). Anything else is refused, e.g. a value in the
+   * original morphString format after key 1 retired: the stored text is never itself the secret.
+   * Plaintext rows were written by the version of Grouper described in
+   * {@link #retrieveClient(String)}. Nothing on this path writes to the database; the morphString
+   * re-encrypt daemon encrypts them once a key 2 encrypts, and lists the clients. Until then they can be found
    * with {@code select client_id, client_name from grouper_oauth_client where client_secret like
    * '%-%'}: a secret is a UUID and a UUID has hyphens, while ciphertext is Base64 and cannot.
    * The remedy is to re-register the client, since a secret which has been readable in the
@@ -299,9 +302,14 @@ public class GrouperOAuthStore {
             + ", so this client cannot authenticate.  Re-register it to issue a new secret.", e);
         return false;
       }
-    } else {
+    } else if (isGeneratedSecret(storedSecret)) {
       // stored as plaintext, so it is compared as it stands
       expectedSecret = storedSecret;
+    } else {
+      LOG.error("The stored client secret for clientId: " + client.getClientId()
+          + " cannot be decrypted with the current morphString keys, so this client cannot authenticate.  "
+          + "Re-register it to issue a new secret.");
+      return false;
     }
 
     if (StringUtils.isBlank(expectedSecret)) {
@@ -312,13 +320,33 @@ public class GrouperOAuthStore {
         presentedSecret.getBytes(StandardCharsets.UTF_8));
   }
 
+  /** the shape of {@link #generateId()} */
+  private static final Pattern GENERATED_ID_PATTERN = Pattern.compile(
+      "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+
+  /**
+   * @param secret
+   * @return true if it is a clear client secret as Grouper generates them (a UUID).  An encrypted value never is,
+   * since it has no hyphens
+   */
+  public static boolean isGeneratedSecret(String secret) {
+    return secret != null && GENERATED_ID_PATTERN.matcher(secret).matches();
+  }
+
   // ==================== Redirect URI validation ====================
 
   /**
-   * pattern to find all grouper.oauth.redrectUri.{configId}.regex config keys
+   * pattern to find all grouper.oauth.redirectUri.{configId}.regex config keys.  Also matches the
+   * misspelled grouper.oauth.redrectUri.{configId}.regex (GRP-7532), which is deprecated but still read
    */
   private static final Pattern REDIRECT_URI_CONFIG_PATTERN = Pattern.compile(
-      "^grouper\\.oauth\\.redrectUri\\.([^.]+)\\.regex$");
+      "^grouper\\.oauth\\.(?:redirectUri|redrectUri)\\.([^.]+)\\.regex$");
+
+  /** prefix of the deprecated, misspelled redirect URI config keys (GRP-7532) */
+  private static final String DEPRECATED_REDIRECT_URI_CONFIG_PREFIX = "grouper.oauth.redrectUri.";
+
+  /** deprecated redirect URI config keys already warned about, so each is logged once */
+  private static final Set<String> deprecatedRedirectUriKeysWarned = Collections.synchronizedSet(new HashSet<String>());
 
   /** whether the warning about the MCP URLs not being configured has been logged */
   private static boolean loggedMcpUrlConfigurationError = false;
@@ -655,7 +683,7 @@ public class GrouperOAuthStore {
 
   /**
    * Validate that a single redirect URI matches at least one configured
-   * {@code grouper.oauth.redrectUri.<configId>.regex} pattern.
+   * {@code grouper.oauth.redirectUri.<configId>.regex} pattern.
    * If no regex patterns are configured, all redirect URIs are rejected
    * (secure-by-default).
    *
@@ -675,7 +703,7 @@ public class GrouperOAuthStore {
           + "not http with a loopback host.  MCP allows only those two, since an authorization "
           + "code is sent to this address.  Private use schemes such as com.example.app:/cb are "
           + "deliberately not accepted, and cannot be allowed through "
-          + "grouper.oauth.redrectUri.<configId>.regex.");
+          + "grouper.oauth.redirectUri.<configId>.regex.");
       return "redirect_uri '" + redirectUri + "' must be an https URL, or http with a loopback "
           + "host such as 127.0.0.1";
     }
@@ -685,11 +713,21 @@ public class GrouperOAuthStore {
 
     if (regexMap.isEmpty()) {
       LOG.warn("OAuth redirect URI rejected because no "
-          + "grouper.oauth.redrectUri.*.regex patterns are configured. "
+          + "grouper.oauth.redirectUri.*.regex patterns are configured. "
           + "Attempted URI: '" + redirectUri + "'");
       return "No redirect URI patterns are configured; all redirect URIs "
-          + "are rejected. Configure grouper.oauth.redrectUri.<configId>.regex "
+          + "are rejected. Configure grouper.oauth.redirectUri.<configId>.regex "
           + "in grouper.properties.";
+    }
+
+    // GRP-7532: the misspelled key still works, but say so once per key
+    for (String configKey : regexMap.keySet()) {
+      if (configKey.startsWith(DEPRECATED_REDIRECT_URI_CONFIG_PREFIX) && deprecatedRedirectUriKeysWarned.add(configKey)) {
+        LOG.warn("Config key '" + configKey + "' is misspelled and deprecated, rename it to '"
+            + "grouper.oauth.redirectUri." + configKey.substring(DEPRECATED_REDIRECT_URI_CONFIG_PREFIX.length())
+            + "'.  Upgrade task V47 renames it in the database configuration; a value in a properties file "
+            + "has to be renamed there");
+      }
     }
 
     // test the URI against each configured regex
@@ -724,7 +762,7 @@ public class GrouperOAuthStore {
 
   /**
    * Validate that all redirect URIs in a set match at least one configured
-   * {@code grouper.oauth.redrectUri.<configId>.regex} pattern.
+   * {@code grouper.oauth.redirectUri.<configId>.regex} pattern.
    *
    * @param redirectUris the redirect URIs to validate
    * @return null if all URIs are allowed, or a descriptive error message

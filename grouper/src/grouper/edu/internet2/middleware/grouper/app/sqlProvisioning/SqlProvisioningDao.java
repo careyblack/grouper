@@ -2,6 +2,7 @@ package edu.internet2.middleware.grouper.app.sqlProvisioning;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -70,6 +71,28 @@ import edu.internet2.middleware.grouperClient.jdbc.SqlProvisioningCommandsLog;
  */
 public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
 
+
+  /**
+   * values for the WHERE clause of a membership update or delete.  A null value in a matchingKey
+   * column is an error on that membership, since "column = null" would not match the row
+   * @param targetMembership
+   * @param keyColumns from retrieveMembershipKeyColumns()
+   * @return the values in the order of the columns, or null if there is an error (assigned to the membership)
+   */
+  private static Object[] retrieveMembershipKeyValues(ProvisioningMembership targetMembership, List<String> keyColumns) {
+    Object[] values = new Object[keyColumns.size()];
+    for (int i=0; i<keyColumns.size(); i++) {
+      values[i] = targetMembership.retrieveAttributeValue(keyColumns.get(i));
+      // the first two are the group and entity columns, handled as usual
+      if (i >= 2 && values[i] == null) {
+        targetMembership.setProvisioned(false);
+        targetMembership.setException(new RuntimeException("Membership attribute '" + keyColumns.get(i) 
+            + "' is a matchingKey but has no value for membership: " + targetMembership));
+        return null;
+      }
+    }
+    return values;
+  }
 
   @Override
   public boolean loggingStart() {
@@ -199,7 +222,7 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
     
     List<Object[]> membershipPrimaryAttributeValues = null;
 
-    membershipPrimaryAttributeValues = SqlProvisionerCommands.retrieveObjectsNoFilter(dbExternalSystemConfigId, membershipTablePrimaryColNamesList, membershipTableName, sqlDeletedColumnName);
+    membershipPrimaryAttributeValues = SqlProvisionerCommands.retrieveObjectsNoFilter(dbExternalSystemConfigId, membershipTablePrimaryColNamesList, membershipTableName, sqlDeletedColumnName, true);
 
     retrieveMembershipsAddRecord(result, membershipPrimaryAttributeValues, membershipTablePrimaryColNamesList);
             
@@ -262,14 +285,20 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
     GrouperUtil.assertion(membershipColumnNames.contains(membershipEntityColumn), "Entity id col in membership table is not selectable!  Configure as select true! " + entityTableIdColumn);
     GrouperUtil.assertion(membershipColumnNames.contains(membershipGroupColumn), "Group id col in membership table is not selectable!  Configure as select true! " + groupTableIdColumn);
 
+    // include the matchingKey columns, or this would also find the rows of sibling memberships (e.g. another
+    // role for the same group and entity), which look like they are not in Grouper and could be deleted
+    List<String> keyColumns = sqlProvisioningConfiguration.retrieveMembershipKeyColumns();
+
     List<Object> grouperTargetMemberships = new ArrayList<Object>();
 
     for (Object grouperTargetMembershipMultiKey : GrouperUtil.nonNull(grouperTargetMembershipsInput)) {
       ProvisioningMembership grouperTargetMembership = (ProvisioningMembership)grouperTargetMembershipMultiKey;
       if (grouperTargetMembership != null) {
-        Object groupId = grouperTargetMembership.retrieveAttributeValue(membershipGroupColumn);
-        Object entityId = grouperTargetMembership.retrieveAttributeValue(membershipEntityColumn);
-        grouperTargetMemberships.add(new Object[] {groupId, entityId});
+        Object[] keyValues = new Object[keyColumns.size()];
+        for (int i=0; i<keyColumns.size(); i++) {
+          keyValues[i] = grouperTargetMembership.retrieveAttributeValue(keyColumns.get(i));
+        }
+        grouperTargetMemberships.add(keyValues);
       }
     }
     
@@ -278,7 +307,7 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
       if (GrouperUtil.length(grouperTargetMemberships) > 0) {
         List<Object[]> membershipAttributeValues = SqlProvisionerCommands.retrieveObjectsColumnFilter(
             dbExternalSystemConfigId, membershipColumnNames, membershipTableName, null, null, 
-            GrouperUtil.toList(membershipGroupColumn, membershipEntityColumn), grouperTargetMemberships, 
+            keyColumns, grouperTargetMemberships,
             sqlProvisioningConfiguration.getSqlDeletedColumnName(), false);
         
         retrieveMembershipsAddRecord(overallResult, membershipAttributeValues, membershipColumnNames);
@@ -327,7 +356,18 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
       List<Object[]> membershipPrimaryAttributeValues, 
       List<String> membershipTablePrimaryColNamesList) {
     
+    SqlProvisioningConfiguration sqlProvisioningConfiguration = (SqlProvisioningConfiguration) this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration();
+    int groupColumnIndex = membershipTablePrimaryColNamesList.indexOf(sqlProvisioningConfiguration.getMembershipGroupMatchingIdAttribute());
+    int entityColumnIndex = membershipTablePrimaryColNamesList.indexOf(sqlProvisioningConfiguration.getMembershipEntityMatchingIdAttribute());
+    Map<Object, Object> valueToSharedValue = new HashMap<Object, Object>();
+
+    int count=0;
     for (Object[] membershipAttributeValue: GrouperUtil.nonNull(membershipPrimaryAttributeValues)) {
+
+      // conserve memory
+      membershipPrimaryAttributeValues.set(count, null);
+      count++;
+
       ProvisioningMembership provisioningMembership = new ProvisioningMembership(false);
  
       for (int i=0; i<membershipTablePrimaryColNamesList.size(); i++) {
@@ -335,6 +375,15 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
         String colName = membershipTablePrimaryColNamesList.get(i);
         
         Object value = membershipAttributeValue[i];
+
+        if ((i == groupColumnIndex || i == entityColumnIndex) && (value instanceof String || value instanceof Number)) {
+          Object sharedValue = valueToSharedValue.get(value);
+          if (sharedValue == null) {
+            valueToSharedValue.put(value, value);
+          } else {
+            value = sharedValue;
+          }
+        }
          
         provisioningMembership.assignAttributeValue(colName, value);
                 
@@ -1134,20 +1183,23 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
     
     GrouperUtil.assertion(!StringUtils.isBlank(objectTableName), "Need membership table name");
     
-    String groupIdColumn = sqlProvisioningConfiguration.getMembershipGroupMatchingIdAttribute();
-    String entityIdColumn = sqlProvisioningConfiguration.getMembershipEntityMatchingIdAttribute();
+    List<String> keyColumns = sqlProvisioningConfiguration.retrieveMembershipKeyColumns();
 
     List<Object[]> ownerIds = new ArrayList<Object[]>();
+    List<ProvisioningMembership> membershipsToDelete = new ArrayList<ProvisioningMembership>();
     
     for (ProvisioningMembership targetMembership: targetMemberships) {
-      MultiKey membershipMatchingId = new MultiKey(targetMembership.retrieveAttributeValue(groupIdColumn), targetMembership.retrieveAttributeValue(entityIdColumn));
-      ownerIds.add(membershipMatchingId.getKeys());
+      Object[] keyValues = retrieveMembershipKeyValues(targetMembership, keyColumns);
+      if (keyValues != null) {
+        ownerIds.add(keyValues);
+        membershipsToDelete.add(targetMembership);
+      }
     }
     
     if (StringUtils.isBlank(sqlProvisioningConfiguration.getSqlDeletedColumnName())) {
       
       SqlProvisionerCommands.deleteObjects(ownerIds, dbExternalSystemConfigId, objectTableName, 
-          GrouperUtil.toList(groupIdColumn, entityIdColumn), null, null, null, false, true);
+          keyColumns, null, null, null, false, true);
       
     } else {
       
@@ -1158,7 +1210,7 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
         columnsToUpdate.add(sqlProvisioningConfiguration.getSqlLastModifiedColumnName());
       }
       
-      for (ProvisioningMembership targetMembership: targetMemberships) {
+      for (int i=0; i<membershipsToDelete.size(); i++) {
         Object[] singleRowValues = new Object[columnsToUpdate.size()];
         singleRowValues[0] = "T";
         if (StringUtils.isNotBlank(sqlProvisioningConfiguration.getSqlLastModifiedColumnName())) {
@@ -1175,11 +1227,11 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
         valuesToUpdate.add(singleRowValues);
       }
       
-      SqlProvisionerCommands.updateObjects(dbExternalSystemConfigId, objectTableName, columnsToUpdate, valuesToUpdate, GrouperUtil.toList(groupIdColumn, entityIdColumn), ownerIds);
+      SqlProvisionerCommands.updateObjects(dbExternalSystemConfigId, objectTableName, columnsToUpdate, valuesToUpdate, keyColumns, ownerIds);
       
     }
     
-    for (ProvisioningMembership targetMembership: targetMemberships) {
+    for (ProvisioningMembership targetMembership: membershipsToDelete) {
       
       targetMembership.setProvisioned(true);
       for (ProvisioningObjectChange provisioningObjectChange : GrouperUtil.nonNull(targetMembership.getInternal_objectChanges())) {
@@ -1271,18 +1323,21 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
 
     if (StringUtils.isNotBlank(sqlDeletedColumn)) {
       
-      String groupIdColumn = sqlProvisioningConfiguration.getMembershipGroupMatchingIdAttribute();
-      String entityIdColumn = sqlProvisioningConfiguration.getMembershipEntityMatchingIdAttribute();
+      // clear a prior soft deleted row before inserting, but leave the soft deleted rows of sibling memberships
+      List<String> keyColumns = sqlProvisioningConfiguration.retrieveMembershipKeyColumns();
 
       List<Object[]> ownerIds = new ArrayList<Object[]>();
       
       for (ProvisioningMembership targetMembership: targetMemberships) {
-        MultiKey membershipMatchingId = new MultiKey(targetMembership.retrieveAttributeValue(groupIdColumn), targetMembership.retrieveAttributeValue(entityIdColumn));
-        ownerIds.add(membershipMatchingId.getKeys());
+        Object[] keyValues = new Object[keyColumns.size()];
+        for (int i=0; i<keyColumns.size(); i++) {
+          keyValues[i] = targetMembership.retrieveAttributeValue(keyColumns.get(i));
+        }
+        ownerIds.add(keyValues);
       }
       
       SqlProvisionerCommands.deleteObjects(ownerIds, dbExternalSystemConfigId, objectTableName, 
-          GrouperUtil.toList(groupIdColumn, entityIdColumn), null, null, sqlDeletedColumn, true, true);
+          keyColumns, null, null, sqlDeletedColumn, true, true);
     }
     
     
@@ -1343,11 +1398,12 @@ public class SqlProvisioningDao extends GrouperProvisionerTargetDaoBase {
       }
 
       /* add match on the primary keys */
-      whereClauseColumns.add(sqlProvisioningConfiguration.getMembershipGroupMatchingIdAttribute());
-      whereClauseValues.add(targetMembership.retrieveAttributeValue(sqlProvisioningConfiguration.getMembershipGroupMatchingIdAttribute()));
-
-      whereClauseColumns.add(sqlProvisioningConfiguration.getMembershipEntityMatchingIdAttribute());
-      whereClauseValues.add(targetMembership.retrieveAttributeValue(sqlProvisioningConfiguration.getMembershipEntityMatchingIdAttribute()));
+      whereClauseColumns.addAll(sqlProvisioningConfiguration.retrieveMembershipKeyColumns());
+      Object[] keyValues = retrieveMembershipKeyValues(targetMembership, whereClauseColumns);
+      if (keyValues == null) {
+        continue;
+      }
+      whereClauseValues.addAll(Arrays.asList(keyValues));
 
       /* perform the update */
       SqlProvisionerCommands.updateObjects(sqlProvisioningConfiguration.getDbExternalSystemConfigId(),

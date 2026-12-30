@@ -31,6 +31,7 @@ import edu.internet2.middleware.grouper.hibernate.GrouperTransaction;
 import edu.internet2.middleware.grouper.hibernate.GrouperTransactionHandler;
 import edu.internet2.middleware.grouper.internal.dao.GrouperDAOException;
 import edu.internet2.middleware.grouper.internal.dao.QueryOptions;
+import edu.internet2.middleware.grouper.misc.GrouperObjectIdValidator;
 import edu.internet2.middleware.grouper.misc.GrouperSessionHandler;
 import edu.internet2.middleware.grouper.misc.SaveMode;
 import edu.internet2.middleware.grouper.misc.SaveResultType;
@@ -463,6 +464,11 @@ public class StemSave {
                   //see if we should fix this problem
                   if (createParentStemsIfNotExist) {
                     
+                    // Security: the parent folder does not exist, so this is a NEW folder.  Check a
+                    // caller-chosen uuid before creating the parent folders, so a refused uuid does not
+                    // leave them behind (there is no transaction around the save)
+                    GrouperObjectIdValidator.assertValidNewId("folder", StemSave.this.uuid);
+
                     //at this point the stem should be there (and is equal to currentStem), 
                     //just to be sure, query again
                     parentStem = Stem._createStemAndParentStemsIfNotExist(grouperSession, 
@@ -515,6 +521,10 @@ public class StemSave {
                   }
                   
                   StemSave.this.saveResultType = SaveResultType.INSERT;
+                  
+                  // Security: a caller-chosen uuid for a NEW folder must be a safe identifier (it
+                  // is used in queries, URLs and pages).  Existing folders keep their ids
+                  GrouperObjectIdValidator.assertValidNewId("folder", StemSave.this.uuid);
                   
                   boolean failOnExists = SAVE_MODE.equals(SaveMode.INSERT);
                   

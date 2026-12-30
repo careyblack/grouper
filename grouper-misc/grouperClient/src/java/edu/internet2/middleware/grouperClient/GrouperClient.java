@@ -176,6 +176,9 @@ import edu.internet2.middleware.grouperClient.ws.beans.WsSubjectLookup;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.logging.Log;
 import edu.internet2.middleware.morphString.Crypto;
+import edu.internet2.middleware.morphString.Morph;
+import edu.internet2.middleware.morphString.MorphKey;
+import edu.internet2.middleware.morphString.MorphKeys;
 
 
 /**
@@ -574,18 +577,31 @@ public class GrouperClient {
    * @param shouldSaveResultsToFile
    * @return result
    */
+  @SuppressWarnings("deprecation")
   private static String encryptText(Map<String, String> argMap,
       Map<String, String> argMapNotUsed,
       boolean shouldSaveResultsToFile) {
     boolean dontMask = GrouperClientUtils.argMapBoolean(argMap, argMapNotUsed, "dontMask", false, false);
     
-    String encryptKey = GrouperClientUtils.encryptKey();
-    
     //lets get the password from stdin
     String password = GrouperClientUtils.retrievePasswordFromStdin(dontMask, 
         "Type the string to encrypt (note: pasting might echo it back): ");
     
-    String encrypted = new Crypto(encryptKey).encrypt(password);
+    // m2 once morphString.properties has a key 2 or higher which has started, otherwise the original format
+    // with the grouperClient key as before
+    MorphKey encryptingKey = null;
+    try {
+      encryptingKey = MorphKeys.retrieve().encryptingKey();
+    } catch (MorphKeys.MorphKeysNotConfiguredException mknce) {
+      // only grouper.client.properties encrypt.key
+    }
+    String encrypted = null;
+    if (encryptingKey != null && encryptingKey.getNumber() >= 2) {
+      encrypted = Morph.encrypt(password);
+    } else {
+      String encryptKey = GrouperClientUtils.encryptKey();
+      encrypted = new Crypto(encryptKey).encrypt(password);
+    }
     
     if (shouldSaveResultsToFile) {
       return encrypted;
@@ -1115,8 +1131,7 @@ public class GrouperClient {
       {
         String wsPassEncrypted = GrouperClientUtils.argMapString(argMap, argMapNotUsed, "wsPassEncrypted", false);
         if (!StringUtils.isBlank(wsPassEncrypted)) {
-          String encryptKey = GrouperClientUtils.encryptKey();
-          grouperClientWs.assignWsPass(new Crypto(encryptKey).decrypt(wsPassEncrypted));
+          grouperClientWs.assignWsPass(Morph.decryptClientValue(wsPassEncrypted, "argument wsPassEncrypted"));
         }
       }
 
@@ -1130,8 +1145,9 @@ public class GrouperClient {
       {
         String wsPassFileEncrypted = GrouperClientUtils.argMapString(argMap, argMapNotUsed, "wsPassFileEncrypted", false);
         if (!StringUtils.isBlank(wsPassFileEncrypted)) {
-          String encryptKey = GrouperClientUtils.encryptKey();
-          grouperClientWs.assignWsPass(new Crypto(encryptKey).decrypt(GrouperClientUtils.readFileIntoString(new File(wsPassFileEncrypted))));
+          grouperClientWs.assignWsPass(Morph.decryptClientValue(
+              GrouperClientUtils.readFileIntoString(new File(wsPassFileEncrypted)), "argument wsPassFileEncrypted (file "
+              + wsPassFileEncrypted + ")"));
         }
       }
       

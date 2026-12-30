@@ -167,7 +167,7 @@ ${grouper:title('miscAttestationDataFieldAndRowDictionaryLink')}
           <p>${textContainer.text['entityDataFieldRowDictionaryTableNoViewAccess']}</p>
         </c:when>
 
-        <c:when test="${guiDataFieldRowDictionaryTable.guiDataFieldRowDictionary.size() == 0}">
+        <c:when test="${empty guiDataFieldRowDictionaryTable.guiDataFieldRowDictionary}">
           <p>${textContainer.text['entityDataFieldRowDictionaryTableNoData']}</p>
         </c:when>
 
@@ -256,6 +256,27 @@ ${grouper:title('miscAttestationDataFieldAndRowDictionaryLink')}
                   </div>
                 </c:if>
                 
+                <%-- GRP-7662: current value(s) of a global data field, for users who can read it --%>
+                <c:if test="${guiDataFieldRowDictionary.showGlobalValues}">
+                  <div style="margin-top: 4px;">
+                    ${textContainer.text['dataFieldDictionaryGlobalCurrentValue']}:
+                    <c:choose>
+                      <c:when test="${guiDataFieldRowDictionary.globalValuesTotalCount == 0}">
+                        <em>${textContainer.text['dataFieldDictionaryGlobalNoValue']}</em>
+                      </c:when>
+                      <c:otherwise>
+                        <c:if test="${guiDataFieldRowDictionary.globalValuesTotalCount > 1}">
+                          (${guiDataFieldRowDictionary.globalValuesTotalCount} ${textContainer.text['dataFieldDictionaryGlobalValuesCount']})
+                        </c:if>
+                        <c:forEach items="${guiDataFieldRowDictionary.globalValues}" var="globalValue" varStatus="globalValueStatus"><strong>${grouper:escapeHtml(globalValue)}</strong><c:if test="${!globalValueStatus.last}">, </c:if></c:forEach>
+                        <c:if test="${guiDataFieldRowDictionary.globalValuesNotShownCount > 0}">
+                          ... ${textContainer.text['dataFieldDictionaryGlobalAnd']} ${guiDataFieldRowDictionary.globalValuesNotShownCount} ${textContainer.text['dataFieldDictionaryGlobalMore']}
+                        </c:if>
+                      </c:otherwise>
+                    </c:choose>
+                  </div>
+                </c:if>
+
                 <%-- JEXL snippet with copy button --%>
                 <c:if test="${!grouper:isBlank(guiDataFieldRowDictionary.jexlSnippet)}">
                   <div style="margin-top: 6px; background: #f9f9f9; border: 1px solid #eee; border-radius: 3px; padding: 4px 8px; font-family: monospace; font-size: 0.85em;">
@@ -279,7 +300,7 @@ ${grouper:title('miscAttestationDataFieldAndRowDictionaryLink')}
       <c:set var="j" value="${j+1}" />
      </c:forEach>
 
-     <c:if test="${grouperRequestContainer.entityDataFieldsContainer.guiDataFieldRowDictionaryTables.size() == 0}">
+     <c:if test="${empty grouperRequestContainer.entityDataFieldsContainer.guiDataFieldRowDictionaryTables}">
        <p>${textContainer.text['dataFieldDictionaryNoResults']}</p>
      </c:if>
 

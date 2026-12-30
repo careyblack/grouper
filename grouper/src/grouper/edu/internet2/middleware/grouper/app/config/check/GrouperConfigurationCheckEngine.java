@@ -7,9 +7,32 @@ import java.util.List;
 
 import org.apache.commons.logging.Log;
 
+import edu.internet2.middleware.grouper.app.config.check.data.ObjectIdNotAllowedConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.esb.EsbHttpListenerAuthFileConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.esb.EsbXmppListenerRemovedConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.membershipRequire.MembershipRequireConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.morphString.MorphStringEncryptionConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.oauth.OAuthRedirectUriMisspelledConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.oauth.OAuthSigningKeyRotationConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.messaging.MessagingAllowedGroupMissingConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.messaging.MessagingHostnameVerificationOffConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.messaging.MessagingTrustAllCertificatesConfigurationCheck;
 import edu.internet2.middleware.grouper.app.config.check.rules.RulesAccessToApiInElConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.rules.RulesElSandboxConfigurationCheck;
 import edu.internet2.middleware.grouper.app.config.check.rules.RulesRestrictRulesUiConfigurationCheck;
 import edu.internet2.middleware.grouper.app.config.check.rules.RulesSendEmailGateConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.provisioning.GoogleDirectoryUserScopeConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.provisioning.ProvisionerTrustTargetToRelinkEntitiesConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.provisioning.ScimUserGroupsConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.provisioning.SqlProvisionerMatchingKeyConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.ui.UiAntiFramingDisabledConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.workflow.WorkflowOffWithDataConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.ws.WsAllowJsonWrapperConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.ws.WsDiagnosticSendDetailsOutsideConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.ws.WsOauthAuthenticatorConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.ws.WsOidcAccessTokenUserInfoOnlyConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.ws.WsRestAllowWritesWithGetConfigurationCheck;
+import edu.internet2.middleware.grouper.app.config.check.ws.WsSelfServiceJwtAlgorithmsConfigurationCheck;
 import edu.internet2.middleware.grouper.util.GrouperUtil;
 
 /**
@@ -35,6 +58,52 @@ public class GrouperConfigurationCheckEngine {
     checks.add(new RulesRestrictRulesUiConfigurationCheck());
     checks.add(new RulesSendEmailGateConfigurationCheck());
     checks.add(new RulesAccessToApiInElConfigurationCheck());
+    checks.add(new RulesElSandboxConfigurationCheck());
+
+    // ESB listeners (grouper-loader.properties)
+    checks.add(new EsbXmppListenerRemovedConfigurationCheck());
+    checks.add(new EsbHttpListenerAuthFileConfigurationCheck());
+
+    // web services (grouper-ws.properties, and OIDC / diagnostic settings in grouper.properties)
+    checks.add(new WsOauthAuthenticatorConfigurationCheck());
+    checks.add(new WsOidcAccessTokenUserInfoOnlyConfigurationCheck());
+    checks.add(new WsAllowJsonWrapperConfigurationCheck());
+    checks.add(new WsRestAllowWritesWithGetConfigurationCheck());
+    checks.add(new WsDiagnosticSendDetailsOutsideConfigurationCheck());
+    // self-service JWT signing algorithms and default key type (grouper.properties)
+    checks.add(new WsSelfServiceJwtAlgorithmsConfigurationCheck());
+
+    // workflow
+    checks.add(new WorkflowOffWithDataConfigurationCheck());
+
+    // messaging (grouper.properties and grouper.client.properties)
+    checks.add(new MessagingAllowedGroupMissingConfigurationCheck());
+    checks.add(new MessagingTrustAllCertificatesConfigurationCheck());
+    checks.add(new MessagingHostnameVerificationOffConfigurationCheck());
+
+    // UI (grouper-ui.properties)
+    checks.add(new UiAntiFramingDisabledConfigurationCheck());
+
+    // membership requirements and custom composites which are configured but do not work
+    checks.add(new MembershipRequireConfigurationCheck());
+
+    // provisioning (grouper-loader.properties)
+    checks.add(new ProvisionerTrustTargetToRelinkEntitiesConfigurationCheck());
+    checks.add(new ScimUserGroupsConfigurationCheck());
+    checks.add(new SqlProvisionerMatchingKeyConfigurationCheck());
+    checks.add(new GoogleDirectoryUserScopeConfigurationCheck());
+
+    // database: object ids outside the allowed pattern (from before ids were limited)
+    checks.add(new ObjectIdNotAllowedConfigurationCheck());
+
+    // OAuth (grouper.properties): misspelled redirect URI allowlist keys still in a config file
+    checks.add(new OAuthRedirectUriMisspelledConfigurationCheck());
+
+    // OAuth (grouper.properties, grouper-loader.properties): signing key rotation turned off while keys exist
+    checks.add(new OAuthSigningKeyRotationConfigurationCheck());
+
+    // morphString.properties: weak or example secret, original encryption format
+    checks.add(new MorphStringEncryptionConfigurationCheck());
 
     return checks;
   }

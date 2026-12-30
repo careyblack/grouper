@@ -25,6 +25,8 @@ Grouper ships with base property files named `*.base.properties`. User-managed f
 
 When editing configuration that shows up in the UI as a wizard, add externalized text for the label and description.
 
+When a change adds or changes configuration that matters for security or for whether a feature works (an off-by-default safety setting, a key that turns on less safe behavior, a required setting whose absence breaks a feature, or a removed or renamed key), also add or update a check in `grouper/src/grouper/edu/internet2/middleware/grouper/app/config/check/`. Extend `GrouperConfigurationCheck` and register it in `GrouperConfigurationCheckEngine`. Use ERROR for broken or unsafe config and WARNING for valid but not recommended config. Write the message and recommendation as English strings in the check, like the existing checks, and add a unit test. The checks show on the UI Configure screen (Configuration review).
+
 See `CONFIGURATION.md` for the full list of base and user-managed property files with descriptions, plus details on the database-backed config.
 
 ## Git Repository Information
@@ -39,6 +41,13 @@ Released versions are tagged in the format GROUPER_RELEASE_a.b.c, where a.b.c is
 - JIRA issues: https://todos.internet2.edu/browse/<JIRA-ID>
 - GitHub repository: https://github.com/Internet2/grouper
 - Each distinct piece of work should go in its own Jira.  If there is a followup to a previous recent item, it can have (commit 2) after the Jira ticket number in the commit message
+
+### Which versions a change ships in
+Use this for the "v7.x.y+" notes in Jira descriptions and wiki pages.  Find the latest releases from the `GROUPER_RELEASE_a.b.c` tags.  The GRP fixVersion is set at release time, not when the issue is resolved.
+- Security fixes: the next minor in v7, v6, and v4 (if the issue applies to that branch).
+- Other changes: the next minor in v7, then the minor after next in v6 and v4.  The change runs in v7 for a release before going to v6 and v4.
+- An important, small fix to a recent minor can go out as a patch build (e.g. 7.10.1) instead.
+- Write versions as v7.11.0+, v6.8.0+ (lower case v, plus means that version and above).  Don't use bare numbers, and don't put versions in page titles.
 
 ## Development Guidelines
 
@@ -87,6 +96,15 @@ application can be found in the README.md file in that folder
 ## Unit testing
 
 See `TESTING.md` for build prerequisites, the test PostgreSQL Docker container setup, the full-suite command, and the list of named suites that can be run individually.
+
+### Test suites: every test belongs to one
+
+Every test package has an `All<Package>Tests` suite class (JUnit 3, `public static Test suite()`), and every test class in the package is in it, so the full run (`AllTests`) reaches every test. When you add or move a test class or package:
+
+- Add the test class to its package suite with `suite.addTestSuite(XxxTest.class);`, between the `//$JUnit-BEGIN$` and `//$JUnit-END$` markers, in alphabetical order. If the package has no suite yet, create one, following an existing suite such as `grouper/src/test/edu/internet2/middleware/grouper/misc/AllMiscTests.java`.
+- Add the package suite to the parent package suite with `suite.addTest(AllXxxTests.suite());`, in alphabetical order with the other child suites. Keep it inside a config-gated block (e.g. `junit.test.loader`) only if its siblings in the same area are gated.
+- If a test class or suite should not run in the full suite (it needs an external system, is very slow, is a manual or demo test, or is known broken), still add the line but comment it out, with a comment on the line above saying why, e.g. `// needs a live Duo tenant, run by hand` above `//suite.addTest(AllDuoProvisionerTests.suite());`. Never leave a test out silently: a missing line and a commented-out line without a reason look the same as a forgotten test.
+- When you find an existing commented-out suite or test without a reason, add the reason if you know it, or ask.
 
 ## AI/GSH development resources
 

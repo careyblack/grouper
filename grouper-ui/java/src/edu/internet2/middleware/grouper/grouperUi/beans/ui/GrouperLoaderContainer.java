@@ -25,9 +25,11 @@ import edu.internet2.middleware.grouper.GroupFinder;
 import edu.internet2.middleware.grouper.GrouperSession;
 import edu.internet2.middleware.grouper.abac.GrouperAbac;
 import edu.internet2.middleware.grouper.abac.GrouperJexlScriptAnalysis;
+import edu.internet2.middleware.grouper.app.externalSystem.LdapGrouperExternalSystem;
 import edu.internet2.middleware.grouper.app.loader.GrouperLoader;
 import edu.internet2.middleware.grouper.app.loader.GrouperLoaderConfig;
 import edu.internet2.middleware.grouper.app.loader.GrouperLoaderType;
+import edu.internet2.middleware.grouper.app.loader.db.DatabaseGrouperExternalSystem;
 import edu.internet2.middleware.grouper.app.loader.ldap.LoaderLdapUtils;
 import edu.internet2.middleware.grouper.app.serviceLifecycle.GrouperRecentMemberships;
 import edu.internet2.middleware.grouper.attr.AttributeDef;
@@ -94,7 +96,8 @@ public class GrouperLoaderContainer {
    * @param editLoaderRecentFromGroupId1
    */
   public void setEditLoaderRecentGroupUuidFrom(String editLoaderRecentGroupUuidFrom) {
-    this.editLoaderRecentGroupUuidFrom = editLoaderRecentGroupUuidFrom;
+    // security: only keep a source group uuid the logged in user can READ (the edit form shows it)
+    this.editLoaderRecentGroupUuidFrom = GrouperLoaderRelatedGroups.recentFromGroupUuidIfReadable(editLoaderRecentGroupUuidFrom);
   }
 
   /**
@@ -563,6 +566,29 @@ public class GrouperLoaderContainer {
   }
 
   /**
+   * @return true if the sql loader uses the grouper registry database, which is not an external system
+   */
+  public boolean isSqlDatabaseGrouperRegistry() {
+    return "grouper".equals(this.getSqlDatabaseName());
+  }
+
+  /**
+   * @return true if the sql loader database is a configured external system and the user can view external systems
+   */
+  public boolean isSqlDatabaseExternalSystemLinkable() {
+    return !this.isSqlDatabaseGrouperRegistry()
+        && !StringUtils.isBlank(this.getSqlDatabaseNameUrl())
+        && GrouperRequestContainer.retrieveFromRequestOrCreate().getExternalSystemContainer().isCanViewExternalSystems();
+  }
+
+  /**
+   * @return external system class name for sql loader databases
+   */
+  public String getSqlDatabaseExternalSystemType() {
+    return DatabaseGrouperExternalSystem.class.getName();
+  }
+
+  /**
    * convert database url to text
    * @param databaseNameUrl
    * @return text
@@ -973,7 +999,8 @@ public class GrouperLoaderContainer {
         return theGroup;
       }
     });
-    return new GuiGroup(group);
+    // security: show the source group only if the logged in user can VIEW it (or edit loaders)
+    return GrouperLoaderRelatedGroups.guiGroupIfViewable(group, this);
   }
   
   /**
@@ -1358,7 +1385,8 @@ public class GrouperLoaderContainer {
             
             Group group = GroupFinder.findByUuid(grouperSession, andGroupString, false);
             group = group != null ? group : GroupFinder.findByName(grouperSession, andGroupString, false);
-            guiGroups.add(new GuiGroup(group));
+            // security: show the and group only if the logged in user can VIEW it (or edit loaders)
+            guiGroups.add(GrouperLoaderRelatedGroups.guiGroupIfViewable(group, GrouperLoaderContainer.this));
             
           }
           
@@ -1414,7 +1442,8 @@ public class GrouperLoaderContainer {
             
             Group group = GroupFinder.findByUuid(grouperSession, andGroupString, false);
             group = group != null ? group : GroupFinder.findByName(grouperSession, andGroupString, false);
-            guiGroups.add(new GuiGroup(group));
+            // security: show the and group only if the logged in user can VIEW it (or edit loaders)
+            guiGroups.add(GrouperLoaderRelatedGroups.guiGroupIfViewable(group, GrouperLoaderContainer.this));
             
           }
           
@@ -1775,6 +1804,21 @@ public class GrouperLoaderContainer {
     String ldapUrl = this.getLdapServerIdUrl();
     return convertLdapUrlToDescription(ldapUrl);
 
+  }
+
+  /**
+   * @return true if the ldap loader server is a configured external system and the user can view external systems
+   */
+  public boolean isLdapServerExternalSystemLinkable() {
+    return !StringUtils.isBlank(this.getLdapServerIdUrl())
+        && GrouperRequestContainer.retrieveFromRequestOrCreate().getExternalSystemContainer().isCanViewExternalSystems();
+  }
+
+  /**
+   * @return external system class name for ldap loader servers
+   */
+  public String getLdapServerExternalSystemType() {
+    return LdapGrouperExternalSystem.class.getName();
   }
 
   /**
@@ -2908,7 +2952,8 @@ public class GrouperLoaderContainer {
             
             Group group = GroupFinder.findByUuid(grouperSession, andGroupString, false);
             group = group != null ? group : GroupFinder.findByName(grouperSession, andGroupString, false);
-            guiGroups.add(new GuiGroup(group));
+            // security: show the and group only if the logged in user can VIEW it (or edit loaders)
+            guiGroups.add(GrouperLoaderRelatedGroups.guiGroupIfViewable(group, GrouperLoaderContainer.this));
             
           }
           

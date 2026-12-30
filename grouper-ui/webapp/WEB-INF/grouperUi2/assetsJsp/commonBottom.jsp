@@ -9,7 +9,40 @@
 <script src="../../grouperExternal/public/assets/js/jstree.min.js"></script>
 <script src="../../grouperExternal/public/assets/js/grouper.js"></script>
 <script src="../../grouperExternal/public/assets/js/native.history.js"></script>
-<script src="../../grouperExternal/public/assets/js/grouperUi.js?ver=7.9.0"></script>
+<script src="../../grouperExternal/public/assets/js/grouperUi.js?ver=7.11.0"></script>
+
+<%-- security patch, URL operation guard (see grouperUiUrlOperationGuard.js): a link or refresh may only load a screen,
+     not run an action.  The guard always enforces; a screen missing from the allowlist is added with the
+     grouper-ui config key uiV2.urlOperationGuard.additionalAllowedOperations (GRP-7503).
+     Only fixed words and Class.method names (letters, digits, one dot) are written into the script. --%>
+<script type="text/javascript">
+<%
+  {
+    StringBuilder grouperUrlOpGuardExtraJs = new StringBuilder();
+    try {
+      edu.internet2.middleware.grouper.ui.util.GrouperUiConfig grouperUrlOpGuardConfig = 
+          edu.internet2.middleware.grouper.ui.util.GrouperUiConfig.retrieveConfig();
+      String grouperUrlOpGuardExtra = grouperUrlOpGuardConfig.propertyValueString("uiV2.urlOperationGuard.additionalAllowedOperations", "");
+      if (grouperUrlOpGuardExtra != null) {
+        for (String grouperUrlOpGuardOperation : grouperUrlOpGuardExtra.split(",")) {
+          grouperUrlOpGuardOperation = grouperUrlOpGuardOperation.trim();
+          // only Class.method, so nothing from config can break out of the javascript string
+          if (grouperUrlOpGuardOperation.matches("[A-Za-z0-9]+\\.[A-Za-z0-9]+")) {
+            grouperUrlOpGuardExtraJs.append(grouperUrlOpGuardExtraJs.length() == 0 ? "" : ", ")
+                .append("'").append(grouperUrlOpGuardOperation).append("'");
+          }
+        }
+      }
+    } catch (RuntimeException grouperUrlOpGuardException) {
+      // no extra operations
+      grouperUrlOpGuardExtraJs.setLength(0);
+    }
+    out.print("  var grouperUrlOperationGuardConfig = {additionalAllowedOperations: [" + grouperUrlOpGuardExtraJs + "]};");
+  }
+%>
+</script>
+<script src="../../grouperExternal/public/assets/js/grouperUiUrlOperationGuard.js?updated=20261218"></script>
+
 <script src="../../grouperExternal/public/assets/js/jquery.blockUI.js"></script>
 <script src="../../grouperExternal/public/assets/nifty/niftycube.js"></script>
 

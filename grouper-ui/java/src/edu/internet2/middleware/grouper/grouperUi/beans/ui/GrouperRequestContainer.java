@@ -559,6 +559,14 @@ public class GrouperRequestContainer {
   }
 
   /**
+   * config container, e.g. one kept for a DDL deep check which runs in a thread
+   * @param configurationContainer1
+   */
+  public void setConfigurationContainer(ConfigurationContainer configurationContainer1) {
+    this.configurationContainer = configurationContainer1;
+  }
+
+  /**
    * custom ui container
    */
   private CustomUiContainer customUiContainer;
@@ -1106,6 +1114,22 @@ public class GrouperRequestContainer {
   }
 
   /**
+   * container for the custom composites and membership requirements screen
+   */
+  private CustomCompositeContainer customCompositeContainer;
+
+  /**
+   * container for the custom composites and membership requirements screen
+   * @return the container
+   */
+  public CustomCompositeContainer getCustomCompositeContainer() {
+    if (this.customCompositeContainer == null) {
+      this.customCompositeContainer = new CustomCompositeContainer();
+    }
+    return this.customCompositeContainer;
+  }
+
+  /**
    * container for MCP info page data
    */
   private McpContainer mcpContainer;
@@ -1143,6 +1167,22 @@ public class GrouperRequestContainer {
       this.aiAgentContainer = new AiAgentContainer();
     }
     return this.aiAgentContainer;
+  }
+
+  /**
+   * container for the change log monitor screen
+   */
+  private ChangeLogMonitorContainer changeLogMonitorContainer;
+
+  /**
+   * container for the change log monitor screen
+   * @return the container
+   */
+  public ChangeLogMonitorContainer getChangeLogMonitorContainer() {
+    if (this.changeLogMonitorContainer == null) {
+      this.changeLogMonitorContainer = new ChangeLogMonitorContainer();
+    }
+    return this.changeLogMonitorContainer;
   }
 
   /**

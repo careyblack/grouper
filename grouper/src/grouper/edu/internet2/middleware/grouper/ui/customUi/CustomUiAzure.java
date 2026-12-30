@@ -94,7 +94,7 @@ public class CustomUiAzure extends CustomUiUserQueryBase {
       grouperHttpClient.addBodyParameter("client_id", clientId);
   
       String clientSecret = GrouperConfig.retrieveConfig().propertyValueStringRequired("grouper.azureConnector." + configId + ".client_secret");
-      clientSecret = Morph.decryptIfFile(clientSecret);
+      clientSecret = Morph.decryptIfFile(clientSecret, "grouper.properties grouper.azureConnector." + configId + ".client_secret");
       grouperHttpClient.addBodyParameter("client_secret", clientSecret);
   
       grouperHttpClient.addBodyParameter("grant_type", "client_credentials");
@@ -245,7 +245,8 @@ public class CustomUiAzure extends CustomUiUserQueryBase {
   }
 
   /**
-   * cche key is sourceId and subjectId
+   * cache key is configId, sourceId and subjectId (the config id because two configs can point
+   * at different tenants / accounts, and one config's answer must not be shown for another)
    * cache this for a minute so whenn one screen loads it does one operation
    */
   private static ExpirableCache<MultiKey, Map<String, Object>> azureUserCache = new ExpirableCache<MultiKey, Map<String, Object>>(1);
@@ -265,7 +266,7 @@ public class CustomUiAzure extends CustomUiUserQueryBase {
       throw new RuntimeException("subject is null");
     }
 
-    MultiKey multiKey = new MultiKey(subject.getSourceId(), subject.getId());
+    MultiKey multiKey = new MultiKey(configId, subject.getSourceId(), subject.getId());
     Map<String, Object> azureUser = azureUserCache.get(multiKey);
     
     if (azureUser == null) {

@@ -249,7 +249,8 @@ function guiProcessUrlForAjax(url) {
     }
   }
   if (foundOperation) {
-    ajax(ajaxUrl);    
+    // GRP-7503: the operation came from the browser URL, tell the server so it only runs screens (not actions)
+    ajax(ajaxUrl, {operationFromUrl: true});    
   }
 
 }
@@ -1069,6 +1070,11 @@ function ajax(theUrl, options) {
     owaspCsrfTokenHeader[owaspTokenName] = document.getElementsByName(owaspTokenName)[0].value;
   }
   
+  // GRP-7503: see GrouperUiUrlOperationGuard
+  if (options.operationFromUrl === true) {
+    owaspCsrfTokenHeader['X-Grouper-Url-Operation'] = 'true';
+  }
+  
   //make sure combos have the right state
   //for(var combo in allComboboxes) {
   //  alert('here: ' + combo + ", " + allComboboxes.length);
@@ -1156,15 +1162,12 @@ function ajax(theUrl, options) {
             var locationOperation = guiGetOperationFromUrl(location.href);
   
             //lets add something bogus to the request so the request is actually sent and not retrieved from cache
-            var newLocation=location.href;
+            // GRP-7685: the value is the time of the reload.  Reload again (e.g. another tab got a new session) unless this
+            // page was just reloaded for a CSRF error, so it can not loop
+            var nowMillis = new Date().getTime();
+            if (nowMillis - guiCsrfExtraParamMillis(location.href) > 10000) {
             
-            if (newLocation.indexOf('csrfExtraParam') == -1) {
-            
-              if (newLocation.indexOf('?') == -1) {
-                newLocation += '?csrfExtraParam=xyz';
-              } else {
-                newLocation += '&csrfExtraParam=xyz';
-              }
+              var newLocation = guiCsrfReloadUrl(location.href, nowMillis);
     
               //this means its a post
               if (grouperOriginalAjaxOperation != null && grouperOriginalAjaxOperation != locationOperation) {
@@ -1191,6 +1194,31 @@ function ajax(theUrl, options) {
   });
   
   return false;
+}
+
+/**
+ * GRP-7685: the url to reload the page for a CSRF error.  The param goes before the #fragment: if only the fragment
+ * changes the browser does not reload the page
+ * @param url
+ * @param nowMillis
+ * @return the url with csrfExtraParam set to the millis
+ */
+function guiCsrfReloadUrl(url, nowMillis) {
+  var hashIndex = url.indexOf('#');
+  var fragment = hashIndex == -1 ? '' : url.substring(hashIndex);
+  var result = hashIndex == -1 ? url : url.substring(0, hashIndex);
+  result = result.replace(/([?&])csrfExtraParam=[^&]*&?/, '$1').replace(/[?&]$/, '');
+  return result + (result.indexOf('?') == -1 ? '?' : '&') + 'csrfExtraParam=' + nowMillis + fragment;
+}
+
+/**
+ * GRP-7685: when the page was reloaded for a CSRF error
+ * @param url
+ * @return the millis in the csrfExtraParam param, or 0 if it is not there or not a time (older UIs used xyz)
+ */
+function guiCsrfExtraParamMillis(url) {
+  var match = /[?&]csrfExtraParam=([0-9]+)/.exec(url);
+  return match == null ? 0 : parseInt(match[1], 10);
 }
 
 /**
@@ -2572,13 +2600,21 @@ function syncNameAndId(nameElementId, idElementId, nameDifferentThanIdElementId,
 function showHideMemberAddBlock() {
   
   $('#add-block-container').toggle('slow');
-  if ($("#add-member-control-group").attr("aria-expanded") === 'true') {
-    $("#add-member-control-group").attr("aria-expanded","false");
-    $("#add-member-control-group").removeAttr("role");
+  var toggleButton = $('#show-add-block');
+  if (toggleButton.attr("aria-expanded") === 'true') {
+    toggleButton.attr("aria-expanded", "false");
+    toggleButton.addClass("btn-primary");
+    toggleButton.find(".show-add-block-hide-label").addClass("hide");
+    toggleButton.find(".show-add-block-show-label").removeClass("hide");
   } else {
-    $("#add-member-control-group").attr("aria-expanded","true");
-    $("#add-member-control-group").attr("role", "alert");
-    $('#groupAddMemberComboId')[0].tomselect.focus();
+    toggleButton.attr("aria-expanded", "true");
+    toggleButton.removeClass("btn-primary");
+    toggleButton.find(".show-add-block-show-label").addClass("hide");
+    toggleButton.find(".show-add-block-hide-label").removeClass("hide");
+    var addMemberCombo = $('#groupAddMemberComboId')[0];
+    if (addMemberCombo && addMemberCombo.tomselect) {
+      addMemberCombo.tomselect.focus();
+    }
   } 
 }
 

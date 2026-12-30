@@ -6,8 +6,12 @@ package edu.internet2.middleware.grouper.app.provisioning.targetDao;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +41,7 @@ import edu.internet2.middleware.grouper.app.provisioning.ProvisioningObjectChang
 import edu.internet2.middleware.grouper.app.provisioning.ProvisioningUpdatableAttributeAndValue;
 import edu.internet2.middleware.grouper.util.GrouperCallable;
 import edu.internet2.middleware.grouper.util.GrouperUtil;
+import edu.internet2.middleware.grouperClient.collections.MultiKey;
 import edu.internet2.middleware.grouperClient.jdbc.tableSync.GcGrouperSyncErrorCode;
 
 /**
@@ -1299,16 +1304,33 @@ public class GrouperProvisionerTargetDaoAdapter extends GrouperProvisionerTarget
       // cycle through search attributes and past values
       int retrieveGroupsFromCache = 0;
       int retrieveGroupsFromAlternateSearchAttr = 0;
+      int retrieveGroupsAmbiguousSearchValue = 0;
       boolean first = true;
-      // current value or historical values
-      OUTER: for (boolean currentValue : new boolean[] {true, false}) {
+      
+      // GRP-7664: target groups that active grouper groups found, so a grouper group which is being deleted is not linked to them
+      Set<MultiKey> targetKeysOfActive = new HashSet<MultiKey>();
+
+      // active grouper groups first, then the ones being deleted (like the matching id index does), since something
+      // deleted and recreated has the same search value.  For each: current value or historical values
+      OUTER: for (boolean[] deletedAndCurrentValue : new boolean[][] {{false, true}, {false, false}, {true, true}, {true, false}}) {
+        boolean deleted = deletedAndCurrentValue[0];
+        boolean currentValue = deletedAndCurrentValue[1];
+        if (currentValue) {
+          first = true;
+        }
       
         for (GrouperProvisioningConfigurationAttribute searchAttribute : this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration().getGroupSearchAttributes()) {
           String searchAttributeName = searchAttribute.getName();
 
           Set<Object> searchAttributeValues = new HashSet<Object>();
-          Map<String, ProvisioningGroup> searchValueToSearchGrouperTargetGroup = new HashMap<String, ProvisioningGroup>();
+          // more than one grouper group can have the same search value, keep all of them so that is not hidden
+          Map<String, List<ProvisioningGroup>> searchValueToSearchGrouperTargetGroups = new HashMap<String, List<ProvisioningGroup>>();
+          Set<ProvisioningGroup> grouperTargetGroupsToSearch = new LinkedHashSet<ProvisioningGroup>();
           for (ProvisioningGroup grouperTargetGroup : groupsRemainingToFind) {
+            
+            if (deleted != isDeleteGroup(grouperTargetGroup)) {
+              continue;
+            }
             
             for (ProvisioningUpdatableAttributeAndValue provisioningUpdatableAttributeAndValue : GrouperUtil.nonNull(grouperTargetGroup.getSearchIdAttributeNameToValues())) {
 
@@ -1319,50 +1341,111 @@ public class GrouperProvisionerTargetDaoAdapter extends GrouperProvisionerTarget
                 continue;
               }
 
-              searchValueToSearchGrouperTargetGroup.put(provisioningUpdatableAttributeAndValue.getCompareValue(), grouperTargetGroup);
+              List<ProvisioningGroup> grouperTargetGroupsForValue = searchValueToSearchGrouperTargetGroups.get(provisioningUpdatableAttributeAndValue.getCompareValue());
+              if (grouperTargetGroupsForValue == null) {
+                grouperTargetGroupsForValue = new ArrayList<ProvisioningGroup>();
+                searchValueToSearchGrouperTargetGroups.put(provisioningUpdatableAttributeAndValue.getCompareValue(), grouperTargetGroupsForValue);
+              }
+              if (!grouperTargetGroupsForValue.contains(grouperTargetGroup)) {
+                grouperTargetGroupsForValue.add(grouperTargetGroup);
+              }
+              grouperTargetGroupsToSearch.add(grouperTargetGroup);
 
               searchAttributeValues.add(provisioningUpdatableAttributeAndValue.getAttributeValue());
             }              
           }
-          if (searchValueToSearchGrouperTargetGroup.size() > 0) {
+          if (searchValueToSearchGrouperTargetGroups.size() > 0) {
             // search based on those
             TargetDaoRetrieveGroupsRequest targetDaoRetrieveGroupsRequestNew = new TargetDaoRetrieveGroupsRequest();
             targetDaoRetrieveGroupsRequestNew.setIncludeAllMembershipsIfApplicable(targetDaoRetrieveGroupsRequest.isIncludeAllMembershipsIfApplicable());
-            targetDaoRetrieveGroupsRequestNew.setTargetGroups(new ArrayList<ProvisioningGroup>(searchValueToSearchGrouperTargetGroup.values()));
+            targetDaoRetrieveGroupsRequestNew.setTargetGroups(new ArrayList<ProvisioningGroup>(grouperTargetGroupsToSearch));
             targetDaoRetrieveGroupsRequestNew.setSearchAttribute(searchAttributeName);
             targetDaoRetrieveGroupsRequestNew.setSearchAttributeValues(searchAttributeValues);
             
             TargetDaoRetrieveGroupsResponse targetDaoRetrieveGroupsResponse = this.wrappedDao.retrieveGroups(targetDaoRetrieveGroupsRequestNew);
             hasError = logGroups(targetDaoRetrieveGroupsResponse.getTargetGroups()) || hasError;
             
-            // add these to the overall result
-            targetGroupsFound.addAll(GrouperUtil.nonNull(targetDaoRetrieveGroupsResponse.getTargetGroups()));
-
-            // pluck each one out from the remaining groups to find
+            // GRP-7664: group the retrieved groups by search value first.  If a value matches more than one target group,
+            // or more than one grouper group, do not link an arbitrary one (a full sync gives a MAT error for that, and
+            // the incremental would clear the error and provision the wrong object).  Give the grouper groups a MAT error
+            // and leave the ambiguous target groups out of the result so nothing is inserted, updated, or deleted
+            Map<String, List<ProvisioningGroup>> searchValueToRetrievedTargetGroups = new LinkedHashMap<String, List<ProvisioningGroup>>();
             for (ProvisioningGroup retrievedTargetGroup : GrouperUtil.nonNull(targetDaoRetrieveGroupsResponse.getTargetGroups())) {
               Object targetGroupValue = retrievedTargetGroup.retrieveAttributeValue(searchAttributeName);
-              if(!GrouperUtil.isBlank(targetGroupValue)) {
-                 String targetGroupValueString = this.getGrouperProvisioner().retrieveGrouperProvisioningCompare().attributeValueForCompareGroup(
-                    searchAttributeName, targetGroupValue);
-                
-                ProvisioningGroup grouperTargetGroup = searchValueToSearchGrouperTargetGroup.get(targetGroupValueString);
-                if (grouperTargetGroup != null) {
-                  if (!currentValue) {
-                    retrieveGroupsFromCache++;
-                  } else if (!first) {
-                    retrieveGroupsFromAlternateSearchAttr++;
+              if (GrouperUtil.isBlank(targetGroupValue)) {
+                targetGroupsFound.add(retrievedTargetGroup);
+                continue;
+              }
+              String targetGroupValueString = this.getGrouperProvisioner().retrieveGrouperProvisioningCompare().attributeValueForCompareGroup(
+                  searchAttributeName, targetGroupValue);
+              List<ProvisioningGroup> retrievedTargetGroupsForValue = searchValueToRetrievedTargetGroups.get(targetGroupValueString);
+              if (retrievedTargetGroupsForValue == null) {
+                retrievedTargetGroupsForValue = new ArrayList<ProvisioningGroup>();
+                searchValueToRetrievedTargetGroups.put(targetGroupValueString, retrievedTargetGroupsForValue);
+              }
+              retrievedTargetGroupsForValue.add(retrievedTargetGroup);
+            }
+
+            // pluck each one out from the remaining groups to find
+            for (String targetGroupValueString : searchValueToRetrievedTargetGroups.keySet()) {
+              List<ProvisioningGroup> retrievedTargetGroupsForValue = searchValueToRetrievedTargetGroups.get(targetGroupValueString);
+              List<ProvisioningGroup> grouperTargetGroupsForValue = searchValueToSearchGrouperTargetGroups.get(targetGroupValueString);
+              if (GrouperUtil.length(grouperTargetGroupsForValue) == 0) {
+                targetGroupsFound.addAll(retrievedTargetGroupsForValue);
+                continue;
+              }
+              if (deleted) {
+                // an active grouper group has this target group (or conflicts on it), so the one being deleted cannot have it.
+                // Keep looking for the one being deleted, its own target group might be found by another attribute
+                Iterator<ProvisioningGroup> iterator = retrievedTargetGroupsForValue.iterator();
+                while (iterator.hasNext()) {
+                  if (!Collections.disjoint(targetKeysOfActive, targetKeysGroup(iterator.next(), searchAttributeName, targetGroupValueString))) {
+                    iterator.remove();
                   }
-                  groupsRemainingToFind.remove(grouperTargetGroup);
-                  ProvisioningGroupWrapper provisioningGroupWrapper = grouperTargetGroup.getProvisioningGroupWrapper();
-                  if (provisioningGroupWrapper != null) {
-                    // if its not null, we should not mess up the object model...
-                    if (provisioningGroupWrapper.getTargetProvisioningGroup() == null) {
-                      provisioningGroupWrapper.setTargetProvisioningGroup(retrievedTargetGroup);
-                      retrievedTargetGroup.setProvisioningGroupWrapper(provisioningGroupWrapper);
-                      if (targetDaoRetrieveGroupsResponse.getTargetGroupToTargetNativeGroup() != null) {
-                        provisioningGroupWrapper.setTargetNativeGroup(targetDaoRetrieveGroupsResponse.getTargetGroupToTargetNativeGroup().get(retrievedTargetGroup));
-                      }
-                    }
+                }
+                if (retrievedTargetGroupsForValue.size() == 0) {
+                  continue;
+                }
+              } else {
+                for (ProvisioningGroup retrievedTargetGroup : retrievedTargetGroupsForValue) {
+                  targetKeysOfActive.addAll(targetKeysGroup(retrievedTargetGroup, searchAttributeName, targetGroupValueString));
+                }
+              }
+              groupsRemainingToFind.removeAll(grouperTargetGroupsForValue);
+
+              if (retrievedTargetGroupsForValue.size() > 1 || grouperTargetGroupsForValue.size() > 1) {
+                String errorMessage = "Search attribute " + searchAttributeName + " value '" + targetGroupValueString + "' matches "
+                    + retrievedTargetGroupsForValue.size() + " target groups and " + grouperTargetGroupsForValue.size() + " grouper groups, not linking";
+                boolean assignedError = false;
+                for (ProvisioningGroup grouperTargetGroup : grouperTargetGroupsForValue) {
+                  if (assignGroupMatchError(grouperTargetGroup, errorMessage)) {
+                    assignedError = true;
+                  }
+                }
+                // without a wrapper there is nothing to protect, return the data like before
+                if (!assignedError) {
+                  targetGroupsFound.addAll(retrievedTargetGroupsForValue);
+                }
+                retrieveGroupsAmbiguousSearchValue++;
+                continue;
+              }
+
+              ProvisioningGroup retrievedTargetGroup = retrievedTargetGroupsForValue.get(0);
+              ProvisioningGroup grouperTargetGroup = grouperTargetGroupsForValue.get(0);
+              targetGroupsFound.add(retrievedTargetGroup);
+              if (!currentValue) {
+                retrieveGroupsFromCache++;
+              } else if (!first) {
+                retrieveGroupsFromAlternateSearchAttr++;
+              }
+              ProvisioningGroupWrapper provisioningGroupWrapper = grouperTargetGroup.getProvisioningGroupWrapper();
+              if (provisioningGroupWrapper != null) {
+                // if its not null, we should not mess up the object model...
+                if (provisioningGroupWrapper.getTargetProvisioningGroup() == null) {
+                  provisioningGroupWrapper.setTargetProvisioningGroup(retrievedTargetGroup);
+                  retrievedTargetGroup.setProvisioningGroupWrapper(provisioningGroupWrapper);
+                  if (targetDaoRetrieveGroupsResponse.getTargetGroupToTargetNativeGroup() != null) {
+                    provisioningGroupWrapper.setTargetNativeGroup(targetDaoRetrieveGroupsResponse.getTargetGroupToTargetNativeGroup().get(retrievedTargetGroup));
                   }
                 }
               }
@@ -1382,6 +1465,10 @@ public class GrouperProvisionerTargetDaoAdapter extends GrouperProvisionerTarget
       if (retrieveGroupsFromCache > 0) {
         Integer oldCount = GrouperUtil.defaultIfNull((Integer)this.getGrouperProvisioner().getDebugMap().get("retrieveGroupsFromCache"), 0);
         this.getGrouperProvisioner().getDebugMap().put("retrieveGroupsFromCache", oldCount + retrieveGroupsFromCache);
+      }
+      if (retrieveGroupsAmbiguousSearchValue > 0) {
+        Integer oldCount = GrouperUtil.defaultIfNull((Integer)this.getGrouperProvisioner().getDebugMap().get("retrieveGroupsAmbiguousSearchValue"), 0);
+        this.getGrouperProvisioner().getDebugMap().put("retrieveGroupsAmbiguousSearchValue", oldCount + retrieveGroupsAmbiguousSearchValue);
       }
       overallResponse.setTargetGroups(targetGroupsFound);
       return overallResponse;
@@ -2755,16 +2842,33 @@ public class GrouperProvisionerTargetDaoAdapter extends GrouperProvisionerTarget
       // cycle through search attributes and past values
       int retrieveEntitiesFromCache = 0;
       int retrieveEntitiesFromAlternateSearchAttr = 0;
+      int retrieveEntitiesAmbiguousSearchValue = 0;
       boolean first = true;
-      // current value or historical values
-      OUTER: for (boolean currentValue : new boolean[] {true, false}) {
+      
+      // GRP-7664: target entities that active grouper entities found, so a grouper entity which is being deleted is not linked to them
+      Set<MultiKey> targetKeysOfActive = new HashSet<MultiKey>();
+
+      // active grouper entities first, then the ones being deleted (like the matching id index does), since something
+      // deleted and recreated has the same search value.  For each: current value or historical values
+      OUTER: for (boolean[] deletedAndCurrentValue : new boolean[][] {{false, true}, {false, false}, {true, true}, {true, false}}) {
+        boolean deleted = deletedAndCurrentValue[0];
+        boolean currentValue = deletedAndCurrentValue[1];
+        if (currentValue) {
+          first = true;
+        }
       
         for (GrouperProvisioningConfigurationAttribute searchAttribute : this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration().getEntitySearchAttributes()) {
           String searchAttributeName = searchAttribute.getName();
 
           Set<Object> searchAttributeValues = new HashSet<Object>();
-          Map<String, ProvisioningEntity> searchValueToSearchGrouperTargetEntity = new HashMap<String, ProvisioningEntity>();
+          // more than one grouper entity can have the same search value, keep all of them so that is not hidden
+          Map<String, List<ProvisioningEntity>> searchValueToSearchGrouperTargetEntities = new HashMap<String, List<ProvisioningEntity>>();
+          Set<ProvisioningEntity> grouperTargetEntitiesToSearch = new LinkedHashSet<ProvisioningEntity>();
           for (ProvisioningEntity grouperTargetEntity : entitiesRemainingToFind) {
+            
+            if (deleted != isDeleteEntity(grouperTargetEntity)) {
+              continue;
+            }
             
             for (ProvisioningUpdatableAttributeAndValue provisioningUpdatableAttributeAndValue : GrouperUtil.nonNull(grouperTargetEntity.getSearchIdAttributeNameToValues())) {
 
@@ -2775,51 +2879,113 @@ public class GrouperProvisionerTargetDaoAdapter extends GrouperProvisionerTarget
                 continue;
               }
 
-              searchValueToSearchGrouperTargetEntity.put(provisioningUpdatableAttributeAndValue.getCompareValue(), grouperTargetEntity);
+              List<ProvisioningEntity> grouperTargetEntitiesForValue = searchValueToSearchGrouperTargetEntities.get(provisioningUpdatableAttributeAndValue.getCompareValue());
+              if (grouperTargetEntitiesForValue == null) {
+                grouperTargetEntitiesForValue = new ArrayList<ProvisioningEntity>();
+                searchValueToSearchGrouperTargetEntities.put(provisioningUpdatableAttributeAndValue.getCompareValue(), grouperTargetEntitiesForValue);
+              }
+              if (!grouperTargetEntitiesForValue.contains(grouperTargetEntity)) {
+                grouperTargetEntitiesForValue.add(grouperTargetEntity);
+              }
+              grouperTargetEntitiesToSearch.add(grouperTargetEntity);
               
               searchAttributeValues.add(provisioningUpdatableAttributeAndValue.getAttributeValue());
             }              
           }
-          if (searchValueToSearchGrouperTargetEntity.size() > 0) {
+          if (searchValueToSearchGrouperTargetEntities.size() > 0) {
             // search based on those
             TargetDaoRetrieveEntitiesRequest targetDaoRetrieveEntitiesRequestNew = new TargetDaoRetrieveEntitiesRequest();
             targetDaoRetrieveEntitiesRequestNew.setIncludeNativeEntity(targetDaoRetrieveEntitiesRequest.isIncludeNativeEntity());
             targetDaoRetrieveEntitiesRequestNew.setIncludeAllMembershipsIfApplicable(targetDaoRetrieveEntitiesRequest.isIncludeAllMembershipsIfApplicable());
-            targetDaoRetrieveEntitiesRequestNew.setTargetEntities(new ArrayList<ProvisioningEntity>(searchValueToSearchGrouperTargetEntity.values()));
+            targetDaoRetrieveEntitiesRequestNew.setTargetEntities(new ArrayList<ProvisioningEntity>(grouperTargetEntitiesToSearch));
             targetDaoRetrieveEntitiesRequestNew.setSearchAttribute(searchAttributeName);
             targetDaoRetrieveEntitiesRequestNew.setSearchAttributeValues(searchAttributeValues);
             
             TargetDaoRetrieveEntitiesResponse targetDaoRetrieveEntitiesResponse = this.wrappedDao.retrieveEntities(targetDaoRetrieveEntitiesRequestNew);
             hasError = logEntities(targetDaoRetrieveEntitiesResponse.getTargetEntities()) || hasError;
             
-            // add these to the overall result
-            targetEntitiesFound.addAll(GrouperUtil.nonNull(targetDaoRetrieveEntitiesResponse.getTargetEntities()));
-
-            // pluck each one out from the remaining entities to find
+            // GRP-7664: group the retrieved entities by search value first.  If a value matches more than one target entity,
+            // or more than one grouper entity, do not link an arbitrary one (a full sync gives a MAT error for that, and
+            // the incremental would clear the error and provision the wrong object).  Give the grouper entities a MAT error
+            // and leave the ambiguous target entities out of the result so nothing is inserted, updated, or deleted
+            Map<String, List<ProvisioningEntity>> searchValueToRetrievedTargetEntities = new LinkedHashMap<String, List<ProvisioningEntity>>();
             for (ProvisioningEntity retrievedTargetEntity : GrouperUtil.nonNull(targetDaoRetrieveEntitiesResponse.getTargetEntities())) {
               Object targetEntityValue = retrievedTargetEntity.retrieveAttributeValue(searchAttributeName);
-              if(!GrouperUtil.isBlank(targetEntityValue)) {
-                String targetEntityValueString = this.getGrouperProvisioner().retrieveGrouperProvisioningCompare().attributeValueForCompareEntity(
-                    searchAttributeName, targetEntityValue);
-                ProvisioningEntity grouperTargetEntity = searchValueToSearchGrouperTargetEntity.get(targetEntityValueString);
-                if (grouperTargetEntity != null) {
-                  if (!currentValue) {
-                    retrieveEntitiesFromCache++;
-                  } else if (!first) {
-                    retrieveEntitiesFromAlternateSearchAttr++;
+              if (GrouperUtil.isBlank(targetEntityValue)) {
+                targetEntitiesFound.add(retrievedTargetEntity);
+                continue;
+              }
+              String targetEntityValueString = this.getGrouperProvisioner().retrieveGrouperProvisioningCompare().attributeValueForCompareEntity(
+                  searchAttributeName, targetEntityValue);
+              List<ProvisioningEntity> retrievedTargetEntitiesForValue = searchValueToRetrievedTargetEntities.get(targetEntityValueString);
+              if (retrievedTargetEntitiesForValue == null) {
+                retrievedTargetEntitiesForValue = new ArrayList<ProvisioningEntity>();
+                searchValueToRetrievedTargetEntities.put(targetEntityValueString, retrievedTargetEntitiesForValue);
+              }
+              retrievedTargetEntitiesForValue.add(retrievedTargetEntity);
+            }
+
+            // pluck each one out from the remaining entities to find
+            for (String targetEntityValueString : searchValueToRetrievedTargetEntities.keySet()) {
+              List<ProvisioningEntity> retrievedTargetEntitiesForValue = searchValueToRetrievedTargetEntities.get(targetEntityValueString);
+              List<ProvisioningEntity> grouperTargetEntitiesForValue = searchValueToSearchGrouperTargetEntities.get(targetEntityValueString);
+              if (GrouperUtil.length(grouperTargetEntitiesForValue) == 0) {
+                targetEntitiesFound.addAll(retrievedTargetEntitiesForValue);
+                continue;
+              }
+              if (deleted) {
+                // an active grouper entity has this target entity (or conflicts on it), so the one being deleted cannot have it.
+                // Keep looking for the one being deleted, its own target entity might be found by another attribute
+                Iterator<ProvisioningEntity> iterator = retrievedTargetEntitiesForValue.iterator();
+                while (iterator.hasNext()) {
+                  if (!Collections.disjoint(targetKeysOfActive, targetKeysEntity(iterator.next(), searchAttributeName, targetEntityValueString))) {
+                    iterator.remove();
                   }
-                  entitiesRemainingToFind.remove(grouperTargetEntity);
-                  ProvisioningEntityWrapper provisioningEntityWrapper = grouperTargetEntity.getProvisioningEntityWrapper();
-                  if (provisioningEntityWrapper != null) {
-                    // if its not null, we should not mess up the object model...
-                    if (provisioningEntityWrapper.getTargetProvisioningEntity() == null) {
-                      provisioningEntityWrapper.setTargetProvisioningEntity(retrievedTargetEntity);
-                      retrievedTargetEntity.setProvisioningEntityWrapper(provisioningEntityWrapper);
-                      if (targetDaoRetrieveEntitiesResponse.getTargetEntityToTargetNativeEntity() != null) {
-                        provisioningEntityWrapper.setTargetNativeEntity(targetDaoRetrieveEntitiesResponse
-                            .getTargetEntityToTargetNativeEntity().get(retrievedTargetEntity));
-                      }
-                    }
+                }
+                if (retrievedTargetEntitiesForValue.size() == 0) {
+                  continue;
+                }
+              } else {
+                for (ProvisioningEntity retrievedTargetEntity : retrievedTargetEntitiesForValue) {
+                  targetKeysOfActive.addAll(targetKeysEntity(retrievedTargetEntity, searchAttributeName, targetEntityValueString));
+                }
+              }
+              entitiesRemainingToFind.removeAll(grouperTargetEntitiesForValue);
+
+              if (retrievedTargetEntitiesForValue.size() > 1 || grouperTargetEntitiesForValue.size() > 1) {
+                String errorMessage = "Search attribute " + searchAttributeName + " value '" + targetEntityValueString + "' matches "
+                    + retrievedTargetEntitiesForValue.size() + " target entities and " + grouperTargetEntitiesForValue.size() + " grouper entities, not linking";
+                boolean assignedError = false;
+                for (ProvisioningEntity grouperTargetEntity : grouperTargetEntitiesForValue) {
+                  if (assignEntityMatchError(grouperTargetEntity, errorMessage)) {
+                    assignedError = true;
+                  }
+                }
+                // without a wrapper there is nothing to protect (e.g. retrieveEntitiesBySearchValues), return the data like before
+                if (!assignedError) {
+                  targetEntitiesFound.addAll(retrievedTargetEntitiesForValue);
+                }
+                retrieveEntitiesAmbiguousSearchValue++;
+                continue;
+              }
+
+              ProvisioningEntity retrievedTargetEntity = retrievedTargetEntitiesForValue.get(0);
+              ProvisioningEntity grouperTargetEntity = grouperTargetEntitiesForValue.get(0);
+              targetEntitiesFound.add(retrievedTargetEntity);
+              if (!currentValue) {
+                retrieveEntitiesFromCache++;
+              } else if (!first) {
+                retrieveEntitiesFromAlternateSearchAttr++;
+              }
+              ProvisioningEntityWrapper provisioningEntityWrapper = grouperTargetEntity.getProvisioningEntityWrapper();
+              if (provisioningEntityWrapper != null) {
+                // if its not null, we should not mess up the object model...
+                if (provisioningEntityWrapper.getTargetProvisioningEntity() == null) {
+                  provisioningEntityWrapper.setTargetProvisioningEntity(retrievedTargetEntity);
+                  retrievedTargetEntity.setProvisioningEntityWrapper(provisioningEntityWrapper);
+                  if (targetDaoRetrieveEntitiesResponse.getTargetEntityToTargetNativeEntity() != null) {
+                    provisioningEntityWrapper.setTargetNativeEntity(targetDaoRetrieveEntitiesResponse
+                        .getTargetEntityToTargetNativeEntity().get(retrievedTargetEntity));
                   }
                 }
               }
@@ -2840,6 +3006,10 @@ public class GrouperProvisionerTargetDaoAdapter extends GrouperProvisionerTarget
         Integer oldCount = GrouperUtil.defaultIfNull((Integer)this.getGrouperProvisioner().getDebugMap().get("retrieveEntitiesFromCache"), 0);
         this.getGrouperProvisioner().getDebugMap().put("retrieveEntitiesFromCache", oldCount + retrieveEntitiesFromCache);
       }
+      if (retrieveEntitiesAmbiguousSearchValue > 0) {
+        Integer oldCount = GrouperUtil.defaultIfNull((Integer)this.getGrouperProvisioner().getDebugMap().get("retrieveEntitiesAmbiguousSearchValue"), 0);
+        this.getGrouperProvisioner().getDebugMap().put("retrieveEntitiesAmbiguousSearchValue", oldCount + retrieveEntitiesAmbiguousSearchValue);
+      }
       overallResponse.setTargetEntities(targetEntitiesFound);
       return overallResponse;
     } catch (RuntimeException e) {
@@ -2849,6 +3019,128 @@ public class GrouperProvisionerTargetDaoAdapter extends GrouperProvisionerTarget
       commandLogFinallyBlock(commandLogStarted, hasError, "retrieveEntities");
     }
 
+  }
+
+  /**
+   * GRP-7664: see if a grouper group is being deleted from the target
+   * @param grouperTargetGroup
+   * @return true if being deleted, false if active or if there is no wrapper
+   */
+  private boolean isDeleteGroup(ProvisioningGroup grouperTargetGroup) {
+    ProvisioningGroupWrapper provisioningGroupWrapper = grouperTargetGroup.getProvisioningGroupWrapper();
+    return provisioningGroupWrapper != null && provisioningGroupWrapper.getProvisioningStateGroup().isDelete();
+  }
+
+  /**
+   * GRP-7664: identify a target group, since each search returns a new object.  Two retrieved objects are the same target group
+   * if they share a key: the value they were found by, or the values of all the search attributes (an attribute which is
+   * not selected is only there when it is the one searched on, so those are not used)
+   * @param targetGroup
+   * @param searchAttributeName attribute the target group was found by
+   * @param searchValue value the target group was found by
+   * @return the keys
+   */
+  private Set<MultiKey> targetKeysGroup(ProvisioningGroup targetGroup, String searchAttributeName, String searchValue) {
+    Set<MultiKey> result = new HashSet<MultiKey>();
+    result.add(new MultiKey(new Object[] {"searchValue", searchAttributeName, searchValue}));
+    
+    boolean hasValue = false;
+    List<Object> values = new ArrayList<Object>();
+    values.add("allSearchValues");
+    for (GrouperProvisioningConfigurationAttribute searchAttribute : this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration().getGroupSearchAttributes()) {
+      Object value = searchAttribute.isSelect() ? targetGroup.retrieveAttributeValue(searchAttribute.getName()) : null;
+      if (GrouperUtil.isBlank(value)) {
+        values.add(null);
+        continue;
+      }
+      hasValue = true;
+      values.add(this.getGrouperProvisioner().retrieveGrouperProvisioningCompare().attributeValueForCompareGroup(searchAttribute.getName(), value));
+    }
+    if (hasValue) {
+      result.add(new MultiKey(values.toArray()));
+    }
+    return result;
+  }
+
+  /**
+   * GRP-7664: see if a grouper entity is being deleted from the target
+   * @param grouperTargetEntity
+   * @return true if being deleted, false if active or if there is no wrapper
+   */
+  private boolean isDeleteEntity(ProvisioningEntity grouperTargetEntity) {
+    ProvisioningEntityWrapper provisioningEntityWrapper = grouperTargetEntity.getProvisioningEntityWrapper();
+    return provisioningEntityWrapper != null && provisioningEntityWrapper.getProvisioningStateEntity().isDelete();
+  }
+
+  /**
+   * GRP-7664: identify a target entity, since each search returns a new object.  Two retrieved objects are the same target entity
+   * if they share a key: the value they were found by, or the values of all the search attributes (an attribute which is
+   * not selected is only there when it is the one searched on, so those are not used)
+   * @param targetEntity
+   * @param searchAttributeName attribute the target entity was found by
+   * @param searchValue value the target entity was found by
+   * @return the keys
+   */
+  private Set<MultiKey> targetKeysEntity(ProvisioningEntity targetEntity, String searchAttributeName, String searchValue) {
+    Set<MultiKey> result = new HashSet<MultiKey>();
+    result.add(new MultiKey(new Object[] {"searchValue", searchAttributeName, searchValue}));
+    
+    boolean hasValue = false;
+    List<Object> values = new ArrayList<Object>();
+    values.add("allSearchValues");
+    for (GrouperProvisioningConfigurationAttribute searchAttribute : this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration().getEntitySearchAttributes()) {
+      Object value = searchAttribute.isSelect() ? targetEntity.retrieveAttributeValue(searchAttribute.getName()) : null;
+      if (GrouperUtil.isBlank(value)) {
+        values.add(null);
+        continue;
+      }
+      hasValue = true;
+      values.add(this.getGrouperProvisioner().retrieveGrouperProvisioningCompare().attributeValueForCompareEntity(searchAttribute.getName(), value));
+    }
+    if (hasValue) {
+      result.add(new MultiKey(values.toArray()));
+    }
+    return result;
+  }
+
+  /**
+   * GRP-7664: a search value matched more than one target group or more than one grouper group.  Assign a MAT error
+   * to the grouper group (like the matching id index does in a full sync) so it is not inserted, updated, or linked
+   * @param grouperTargetGroup
+   * @param errorMessage
+   * @return true if there was a wrapper to assign the error to
+   */
+  private boolean assignGroupMatchError(ProvisioningGroup grouperTargetGroup, String errorMessage) {
+    ProvisioningGroupWrapper provisioningGroupWrapper = grouperTargetGroup.getProvisioningGroupWrapper();
+    if (provisioningGroupWrapper == null) {
+      return false;
+    }
+    if (provisioningGroupWrapper.getGcGrouperSyncGroup() != null) {
+      this.getGrouperProvisioner().retrieveGrouperProvisioningValidation().assignGroupError(provisioningGroupWrapper, GcGrouperSyncErrorCode.MAT, errorMessage);
+    } else if (provisioningGroupWrapper.getErrorCode() == null) {
+      provisioningGroupWrapper.setErrorCode(GcGrouperSyncErrorCode.MAT);
+    }
+    return true;
+  }
+
+  /**
+   * GRP-7664: a search value matched more than one target entity or more than one grouper entity.  Assign a MAT error
+   * to the grouper entity (like the matching id index does in a full sync) so it is not inserted, updated, or linked
+   * @param grouperTargetEntity
+   * @param errorMessage
+   * @return true if there was a wrapper to assign the error to
+   */
+  private boolean assignEntityMatchError(ProvisioningEntity grouperTargetEntity, String errorMessage) {
+    ProvisioningEntityWrapper provisioningEntityWrapper = grouperTargetEntity.getProvisioningEntityWrapper();
+    if (provisioningEntityWrapper == null) {
+      return false;
+    }
+    if (provisioningEntityWrapper.getGcGrouperSyncMember() != null) {
+      this.getGrouperProvisioner().retrieveGrouperProvisioningValidation().assignEntityError(provisioningEntityWrapper, GcGrouperSyncErrorCode.MAT, errorMessage);
+    } else if (provisioningEntityWrapper.getErrorCode() == null) {
+      provisioningEntityWrapper.setErrorCode(GcGrouperSyncErrorCode.MAT);
+    }
+    return true;
   }
 
   /**

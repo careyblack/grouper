@@ -3,6 +3,8 @@
  */
 package edu.internet2.middleware.grouper.j2ee;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
@@ -10,11 +12,16 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.StringTokenizer;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.logging.Log;
 
+import edu.internet2.middleware.grouper.app.morphString.MorphStringPasswordOverride;
 import edu.internet2.middleware.grouper.authentication.GrouperPassword;
 import edu.internet2.middleware.grouper.authentication.GrouperPassword.EncryptionType;
+import edu.internet2.middleware.grouper.authentication.GrouperPasswordCredentialPolicy;
 import edu.internet2.middleware.grouper.authentication.GrouperPasswordRecentlyUsed;
 import edu.internet2.middleware.grouper.authentication.GrouperPasswordSave;
 import edu.internet2.middleware.grouper.cfg.GrouperConfig;
@@ -166,10 +173,52 @@ public class Authentication {
   }
   
   /**
-   * system enum, user, and encrypted password
+   * system enum, user, and HMAC of the password (see {@link #passwordCacheKey(String)})
    */
   private static Map<GrouperPassword.Application, ExpirableCache<MultiKey, Boolean>> authenticationCache = 
       new HashMap<GrouperPassword.Application, ExpirableCache<MultiKey, Boolean>>();
+
+  /**
+   * random key for this JVM, for the HMAC of the password in the authentication cache key
+   */
+  private static final byte[] passwordCacheKeyHmacKey = new byte[32];
+
+  static {
+    new SecureRandom().nextBytes(passwordCacheKeyHmacKey);
+  }
+
+  /**
+   * the password part of the authentication cache key.  This used to be Morph.encrypt(password), which
+   * only works while Morph writes the same output for the same input (format 1)
+   * @param password
+   * @return HMAC-SHA256 of the password with a random key for this JVM, base64
+   */
+  private static String passwordCacheKey(String password) {
+    try {
+      Mac mac = Mac.getInstance("HmacSHA256");
+      mac.init(new SecretKeySpec(passwordCacheKeyHmacKey, "HmacSHA256"));
+      return Base64.getEncoder().encodeToString(mac.doFinal(password.getBytes(StandardCharsets.UTF_8)));
+    } catch (Exception e) {
+      throw new RuntimeException("Error computing authentication cache key", e);
+    }
+  }
+
+  /**
+   * @param generatedHash hash of the salt and the password which was sent
+   * @param storedEncryptedHash the_password from grouper_password, encrypted with Morph
+   * @return true if the stored hash decrypts to the generated hash.  Decrypts and compares rather than
+   * encrypting and comparing the ciphertext, since Morph format 2 encrypts the same value differently each time
+   */
+  private static boolean storedHashMatches(String generatedHash, String storedEncryptedHash) {
+    String storedHash = null;
+    try {
+      storedHash = Morph.decrypt(storedEncryptedHash);
+    } catch (RuntimeException re) {
+      LOG.error("Cannot decrypt the stored password hash", re);
+      return false;
+    }
+    return MessageDigest.isEqual(storedHash.getBytes(StandardCharsets.UTF_8), generatedHash.getBytes(StandardCharsets.UTF_8));
+  }
 
   /**
    * 
@@ -242,13 +291,22 @@ public class Authentication {
             
             if (authenticationCache != null) {
               
-              cacheKey = new MultiKey(application, user, Morph.encrypt(password));
+              cacheKey = new MultiKey(application, user, passwordCacheKey(password));
               Boolean result = authenticationCache.get(cacheKey);
               if (result != null && result) {
                 
                 MultiKey multiKey = new MultiKey(user, application.name());
                 GrouperPassword grouperPassword = grouperPasswordCache.get(multiKey);
                 if (grouperPassword != null) {
+                  // a restricted row is read again so an edit to its expiration or networks (or a delete)
+                  // applies right away, not when the row cache expires
+                  if (GrouperPasswordCredentialPolicy.hasRestriction(grouperPassword)) {
+                    grouperPassword = GrouperDAOFactory.getFactory().getGrouperPassword().findByUsernameApplication(user, application.name());
+                    if (grouperPassword == null) {
+                      return false;
+                    }
+                    grouperPasswordCache.put(multiKey, grouperPassword);
+                  }
                   grouperPasswordRecentlyUsed.setGrouperPasswordId(grouperPassword.getId());
                   grouperPasswordRecentlyUsed.setStatus('S');
                 } else {
@@ -258,6 +316,14 @@ public class Authentication {
                   }
                   
                   grouperPasswordCache.put(multiKey, grouperPassword);
+                }
+                
+                // a cached password match must still pass the row's expiration and allowed networks
+                // (same checks as the database path below); refused like a wrong password
+                if (!GrouperPasswordCredentialPolicy.allowed(grouperPassword, requesterIpAddress)) {
+                  grouperPasswordRecentlyUsed.setGrouperPasswordId(grouperPassword.getId());
+                  grouperPasswordRecentlyUsed.setStatus('F');
+                  return false;
                 }
                 
                 return true;
@@ -272,13 +338,18 @@ public class Authentication {
             if (grouperPassword != null) {
               String generatedHash = grouperPassword.getEncryptionType().generateHash(grouperPassword.getTheSalt()+password);
               
-              String encryptedPassword = Morph.encrypt(generatedHash);
-                  
               if (StringUtils.isBlank(grouperPassword.getThePassword())) {
                 return false;
               }
               
-              correctPassword = StringUtils.equals(encryptedPassword, grouperPassword.getThePassword());
+              correctPassword = storedHashMatches(generatedHash, grouperPassword.getThePassword());
+              
+              // the right password is still refused (same result as a wrong password, recorded as a failed
+              // attempt) when the row is expired or the request is not from one of its allowed networks,
+              // like the JWT path in GrouperPublicPrivateKeyJwt.decode
+              if (correctPassword && !GrouperPasswordCredentialPolicy.allowed(grouperPassword, requesterIpAddress)) {
+                correctPassword = false;
+              }
               
               if (correctPassword) {
                 grouperPasswordRecentlyUsed.setGrouperPasswordId(grouperPassword.getId());
@@ -291,18 +362,14 @@ public class Authentication {
             } else {
               String configKey = "grouperPasswordConfigOverride_" + application.name() + "_" + user+ "_pass";
               String configPassword = GrouperHibernateConfig.retrieveConfig().propertyValueString(configKey);
-              configPassword = Morph.decryptIfFile(configPassword);
+              // decrypts it if encrypted.  Null if there is none, or it is refused since it has no m2: or plain: prefix
+              // and morphString key 1 is not in use
+              configPassword = MorphStringPasswordOverride.retrievePassword(configKey, configPassword);
 
               if (StringUtils.isBlank(configPassword)) {
                 return false;
               }
               
-              // if its encrypted, decrypt it
-              try {
-                configPassword = Morph.decrypt(configPassword);
-              } catch (Exception e) {
-                // ignore
-              }
               correctPassword = StringUtils.equals(password, configPassword);
             }
             if (correctPassword && authenticationCache != null) {

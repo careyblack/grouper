@@ -40,6 +40,7 @@ import edu.internet2.middleware.grouper.grouperUi.beans.json.GuiResponseJs;
 import edu.internet2.middleware.grouper.grouperUi.beans.json.GuiScreenAction;
 import edu.internet2.middleware.grouper.grouperUi.beans.json.GuiScreenAction.GuiMessageType;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.CustomUiContainer;
+import edu.internet2.middleware.grouper.grouperUi.beans.ui.CustomUiVariableName;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.GroupContainer;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.GrouperRequestContainer;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.TextContainer;
@@ -145,27 +146,35 @@ public class UiV2CustomUi {
         customUiGroupLogic(request, member.getSubject());   
       }
 
+      // true if a GSH script or compiled template ran, since it may have changed memberships the screen reads
+      boolean scriptRan = false;
       {
         // GRP-7030: compiled GSH custom-UI template (templateMode=compiled) takes
         // precedence over the interpreted gshScript when configured.
         String gshTemplateConfigId = (String)customUiContainer.getTextTypeToText().get(CustomUiTextType.gshTemplateConfigId.name());
         if (!StringUtils.isBlank(gshTemplateConfigId)) {
           customUiContainer.gshRunLeaveScript(group, member.getSubject(), loggedInSubject, gshTemplateConfigId);
+          scriptRan = true;
         } else {
           String gshScript = (String)customUiContainer.getTextTypeToText().get(CustomUiTextType.gshScript.name());
           if (!StringUtils.isBlank(gshScript)) {
             customUiContainer.gshRunScript(group, member.getSubject(), loggedInSubject, gshScript);
+            scriptRan = true;
           }
         }
 
       }
 
       customUiContainer.getCustomUiEngine().sendEmail(customUiContainer.overrideMap());
-      
+
+      recomputeLogicAfterScript(request, member.getSubject(), customUiContainer, scriptRan);
+
       String redirectToUrl = (String)customUiContainer.getTextTypeToText().get(CustomUiTextType.redirectToUrl.name());
       if (!StringUtils.isBlank(redirectToUrl)) {
         GuiResponseJs guiResponseJs = GuiResponseJs.retrieveGuiResponseJs();
-        guiResponseJs.addAction(GuiScreenAction.newScript("location.href = '" + GrouperUiUtils.escapeJavascript(redirectToUrl, true) + "'"));
+        // escape only single quotes, like joinGroup: escapeJavascript would HTML-encode the ampersands,
+        // so location.href would get &amp;groupId=... and land on a blank screen
+        guiResponseJs.addAction(GuiScreenAction.newScript("location.href = '" + GrouperUiUtils.escapeSingleQuotes(redirectToUrl) + "'"));
         return;
       }
       
@@ -304,10 +313,9 @@ public class UiV2CustomUi {
 
         String groupId = request.getParameter("groupId");
         
-        if (StringUtils.isBlank(groupId)) {
-          throw new RuntimeException("Cant find groupId!");
-        }
-        Group group = GroupFinder.findByUuid(inner_grouperSession, groupId, true);
+        // this runs as root so users without VIEW can use a custom UI; only allow groups that
+        // actually have an enabled custom UI, and fail without revealing the group name
+        Group group = retrieveCustomUiGroupOrFail(inner_grouperSession, groupId);
         
         if (group.getTypeOfGroup() == TypeOfGroup.entity) {
           throw new RuntimeException("Not implemented for entities!");
@@ -317,6 +325,34 @@ public class UiV2CustomUi {
         return group;
       }
     });
+  }
+
+  /**
+   * Find the group for the custom UI screens. Those screens look the group up in a root session,
+   * since a custom UI is meant for users who may not have VIEW on the group. So only a group that
+   * has an enabled custom UI configuration is returned. For any other group, or a uuid that does
+   * not exist, this throws an exception whose message holds only the caller-supplied id and is the
+   * same in both cases, so the error text does not reveal the group name or whether it exists.
+   * (Before this check, a group with no custom UI made CustomUiEngine throw an error containing
+   * the full group name, which the UI showed to the user.)
+   * @param rootSession root grouper session
+   * @param groupId group uuid from the request
+   * @return the group, never null
+   */
+  static Group retrieveCustomUiGroupOrFail(GrouperSession rootSession, String groupId) {
+
+    if (StringUtils.isBlank(groupId)) {
+      throw new RuntimeException("Cant find groupId!");
+    }
+
+    Group group = GroupFinder.findByUuid(rootSession, groupId, false);
+
+    // same message for "no such group" and "group has no enabled custom UI" so this endpoint
+    // is not an existence or group name oracle
+    if (group == null || StringUtils.isBlank(CustomUiEngine.retrieveCustomUiConfigurationConfigId(group, true))) {
+      throw new RuntimeException("Cant find group with custom UI: " + groupId);
+    }
+    return group;
   }
 
   /**
@@ -380,7 +416,8 @@ public class UiV2CustomUi {
     if (parameterNames != null) {
       while (parameterNames.hasMoreElements()) {
         String parameterName = parameterNames.nextElement();
-        if (parameterName.startsWith("cu_")) {
+        // only names like cu_someName: the name is later written into Groovy source run as root
+        if (CustomUiVariableName.isUrlParameterVariableName(parameterName)) {
           urlParamVariables.put(parameterName, request.getParameter(parameterName));
         }
       }
@@ -422,7 +459,8 @@ public class UiV2CustomUi {
     if (parameterNames != null) {
       while (parameterNames.hasMoreElements()) {
         String parameterName = parameterNames.nextElement();
-        if (parameterName.startsWith("cu_")) {
+        // only names like cu_someName: the name is later written into Groovy source run as root
+        if (CustomUiVariableName.isUrlParameterVariableName(parameterName)) {
           urlParamVariables.put(parameterName, request.getParameter(parameterName));
         }
       }
@@ -539,22 +577,29 @@ public class UiV2CustomUi {
         customUiGroupLogic(request, member.getSubject());   
       }
       
+      // true if a GSH script or compiled template ran, since it may have changed memberships the screen reads
+      boolean scriptRan = false;
       {
         // GRP-7030: compiled GSH custom-UI template (templateMode=compiled) takes
         // precedence over the interpreted gshScript when configured.
         String gshTemplateConfigId = (String)customUiContainer.getTextTypeToText().get(CustomUiTextType.gshTemplateConfigId.name());
         if (!StringUtils.isBlank(gshTemplateConfigId)) {
           customUiContainer.gshRunJoinScript(group, member.getSubject(), loggedInSubject, gshTemplateConfigId);
+          scriptRan = true;
         } else {
           String gshScript = (String)customUiContainer.getTextTypeToText().get(CustomUiTextType.gshScript.name());
           if (!StringUtils.isBlank(gshScript)) {
             customUiContainer.gshRunScript(group, member.getSubject(), loggedInSubject, gshScript);
+            scriptRan = true;
           }
         }
 
       }
-        
+
       customUiContainer.getCustomUiEngine().sendEmail(customUiContainer.overrideMap());
+
+      recomputeLogicAfterScript(request, member.getSubject(), customUiContainer, scriptRan);
+
       //cu_grouperEnroll=true,
       String redirectToUrl = (String)customUiContainer.getTextTypeToText().get(CustomUiTextType.redirectToUrl.name());
       if (!StringUtils.isBlank(redirectToUrl)) {
@@ -564,11 +609,33 @@ public class UiV2CustomUi {
       }
 
       customUiGroup(request, response);
-  
+
     } finally {
       GrouperSession.stopQuietly(grouperSession);
     }
-  
+
+  }
+
+  /**
+   * After the join or leave button, the screen variables (cu_*) were computed before the GSH script or
+   * compiled template ran.  A script commonly changes memberships the queries read (e.g. it adds the
+   * person to a trusted group that a cuQuery checks), so without recomputing, the page would redraw
+   * from the pre-click values and show the old state until the user refreshes.  Recompute so the
+   * redrawn page (and any redirectToUrl gate) reflects what the script did.  The button-pressed
+   * variables (cu_joinGroupButtonPressed etc) are kept, since they come from the container, not the
+   * queries.
+   * @param request
+   * @param subject the person the screen is about
+   * @param customUiContainer
+   * @param scriptRan true if a script or compiled template ran; if not, nothing changed after the last compute
+   */
+  private void recomputeLogicAfterScript(HttpServletRequest request, Subject subject,
+      CustomUiContainer customUiContainer, boolean scriptRan) {
+    if (!scriptRan) {
+      return;
+    }
+    customUiContainer.setHasComputedLogic(false);
+    customUiGroupLogic(request, subject);
   }
   
 }

@@ -505,6 +505,121 @@ public class GrouperProvisioningCompare {
     return !provisioningEntity.getSubjectResolutionResolvable();
   }
   
+  /**
+   * GRP-7664: membership attribute values for memberships which are in grouper, but which were not translated since the other side 
+   * (entity for group attributes, group for entity attributes) has a match error.  The key is the wrapper of the object which has 
+   * the membership attribute, the value is the set of membership values (lower case if not case sensitive).  Null if not computed yet
+   */
+  private Map<Object, Set<Object>> matchErrorMembershipValues = null;
+
+  /**
+   * GRP-7664: see if a membership attribute value in the target is for a membership which is still in grouper, but which was not 
+   * translated since the entity (group attributes) or group (entity attributes) has a match error.  That value should not be deleted
+   * @param provisioningUpdatable is the group or entity which has the membership attribute
+   * @param grouperProvisioningConfigurationAttribute is the membership attribute
+   * @param targetValue is one value in the target
+   * @return true if the value should be left alone
+   */
+  private boolean isMembershipValueWithMatchError(ProvisioningUpdatable provisioningUpdatable, 
+      GrouperProvisioningConfigurationAttribute grouperProvisioningConfigurationAttribute, Object targetValue) {
+    
+    if (this.matchErrorMembershipValues == null) {
+      this.matchErrorMembershipValues = collectMatchErrorMembershipValues(grouperProvisioningConfigurationAttribute);
+    }
+    if (this.matchErrorMembershipValues.size() == 0) {
+      return false;
+    }
+    Object wrapper = null;
+    if (provisioningUpdatable instanceof ProvisioningGroup) {
+      wrapper = ((ProvisioningGroup)provisioningUpdatable).getProvisioningGroupWrapper();
+    } else if (provisioningUpdatable instanceof ProvisioningEntity) {
+      wrapper = ((ProvisioningEntity)provisioningUpdatable).getProvisioningEntityWrapper();
+    }
+    Set<Object> values = this.matchErrorMembershipValues.get(wrapper);
+    return values != null && values.contains(membershipValueLowerIfNeeded(grouperProvisioningConfigurationAttribute, targetValue));
+  }
+
+  /**
+   * @param grouperProvisioningConfigurationAttribute is the membership attribute
+   * @param value
+   * @return the value in lower case if it is a string and the attribute is not case sensitive
+   */
+  private static Object membershipValueLowerIfNeeded(GrouperProvisioningConfigurationAttribute grouperProvisioningConfigurationAttribute, Object value) {
+    if (value instanceof String && !grouperProvisioningConfigurationAttribute.isCaseSensitiveCompare()) {
+      return ((String)value).toLowerCase();
+    }
+    return value;
+  }
+
+  /**
+   * @param grouperProvisioningConfigurationAttribute is the membership attribute
+   * @return the map, see matchErrorMembershipValues
+   */
+  private Map<Object, Set<Object>> collectMatchErrorMembershipValues(GrouperProvisioningConfigurationAttribute grouperProvisioningConfigurationAttribute) {
+    
+    Map<Object, Set<Object>> result = new HashMap<Object, Set<Object>>();
+    
+    GrouperProvisioningBehaviorMembershipType membershipType = this.getGrouperProvisioner().retrieveGrouperProvisioningBehavior().getGrouperProvisioningBehaviorMembershipType();
+    boolean groupAttributes = membershipType == GrouperProvisioningBehaviorMembershipType.groupAttributes;
+    if (!groupAttributes && membershipType != GrouperProvisioningBehaviorMembershipType.entityAttributes) {
+      return result;
+    }
+    String valueField = groupAttributes ? this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration().getGroupMembershipAttributeValue()
+        : this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration().getEntityMembershipAttributeValue();
+    if (StringUtils.isBlank(valueField)) {
+      return result;
+    }
+    
+    for (ProvisioningMembershipWrapper provisioningMembershipWrapper : GrouperUtil.nonNull(
+        this.getGrouperProvisioner().retrieveGrouperProvisioningData().getProvisioningMembershipWrappers())) {
+      
+      // if the membership is not in grouper anymore then it is ok to delete it
+      if (provisioningMembershipWrapper.getGrouperProvisioningMembership() == null 
+          || provisioningMembershipWrapper.getProvisioningStateMembership().isDelete()) {
+        continue;
+      }
+      ProvisioningGroupWrapper provisioningGroupWrapper = provisioningMembershipWrapper.getProvisioningGroupWrapper();
+      ProvisioningEntityWrapper provisioningEntityWrapper = provisioningMembershipWrapper.getProvisioningEntityWrapper();
+      if (provisioningGroupWrapper == null || provisioningEntityWrapper == null) {
+        continue;
+      }
+      
+      // the sync object has the error if it is from a previous run and the object is not looked up in this one (e.g. incremental)
+      Object value = null;
+      if (groupAttributes) {
+        GcGrouperSyncMember gcGrouperSyncMember = provisioningEntityWrapper.getGcGrouperSyncMember();
+        if (provisioningEntityWrapper.getErrorCode() != GcGrouperSyncErrorCode.MAT 
+            && (gcGrouperSyncMember == null || gcGrouperSyncMember.getErrorCode() != GcGrouperSyncErrorCode.MAT)) {
+          continue;
+        }
+        value = this.getGrouperProvisioner().retrieveGrouperProvisioningTranslator().translateFromGrouperProvisioningEntityField(provisioningEntityWrapper, valueField);
+      } else {
+        GcGrouperSyncGroup gcGrouperSyncGroup = provisioningGroupWrapper.getGcGrouperSyncGroup();
+        if (provisioningGroupWrapper.getErrorCode() != GcGrouperSyncErrorCode.MAT 
+            && (gcGrouperSyncGroup == null || gcGrouperSyncGroup.getErrorCode() != GcGrouperSyncErrorCode.MAT)) {
+          continue;
+        }
+        value = this.getGrouperProvisioner().retrieveGrouperProvisioningTranslator().translateFromGrouperProvisioningGroupField(provisioningGroupWrapper, valueField);
+      }
+      if (GrouperUtil.isBlank(value)) {
+        continue;
+      }
+      GrouperProvisioningConfigurationAttributeValueType valueType = grouperProvisioningConfigurationAttribute.getValueType();
+      if (valueType != null && !valueType.correctTypeNonSet(value)) {
+        value = valueType.convert(value);
+      }
+      
+      Object wrapper = groupAttributes ? provisioningGroupWrapper : provisioningEntityWrapper;
+      Set<Object> values = result.get(wrapper);
+      if (values == null) {
+        values = new HashSet<Object>();
+        result.put(wrapper, values);
+      }
+      values.add(membershipValueLowerIfNeeded(grouperProvisioningConfigurationAttribute, value));
+    }
+    return result;
+  }
+
   public void compareAttributeForUpdateValueMembershipOnly(ProvisioningUpdatable grouperProvisioningUpdatable, ProvisioningAttribute grouperAttribute, 
       ProvisioningUpdatable targetProvisioningUpdatable, ProvisioningAttribute targetAttribute, String attributeName, 
       boolean recalcProvisioningUpdateable) {
@@ -694,6 +809,11 @@ public class GrouperProvisioningCompare {
       
       // scalar
       if (!multiValued) {
+        if (targetValue != null && grouperValue == null 
+            && isMembershipValueWithMatchError(provisioningUpdatableForDeleteOnly, grouperProvisioningConfigurationAttribute, targetValue)) {
+          GrouperUtil.mapAddValue(this.getGrouperProvisioner().getDebugMap(), "membershipDeleteSkipsDueToMatchError", 1);
+          return;
+        }
         if (grouperValue != null) {
           grouperValue = filterDeletedMemberships(grouperAttribute, grouperValue);
           grouperValue = filterMembershipsNotInGrouper(grouperAttribute, grouperValue);
@@ -944,6 +1064,12 @@ public class GrouperProvisioningCompare {
           }
           
           if (!caseSensitiveCompare && grouperValuesLowerIfNeeded.contains(deleteValueLowerIfNeeded)) {
+            continue;
+          }
+
+          // GRP-7664: the membership is still in grouper, but the entity or group has a match error so it was not translated
+          if (isMembershipValueWithMatchError(provisioningUpdatableForDeleteOnly, grouperProvisioningConfigurationAttribute, deleteValue)) {
+            GrouperUtil.mapAddValue(this.getGrouperProvisioner().getDebugMap(), "membershipDeleteSkipsDueToMatchError", 1);
             continue;
           }
 
@@ -1365,6 +1491,54 @@ public class GrouperProvisioningCompare {
     
   }
 
+  /**
+   * GRP-7727: see if a target object has one of the matching ids
+   * @param targetProvisioningUpdatable
+   * @param matchingIds
+   * @return true if so
+   */
+  private static boolean hasMatchingId(ProvisioningUpdatable targetProvisioningUpdatable, Set<ProvisioningUpdatableAttributeAndValue> matchingIds) {
+    if (matchingIds.size() == 0) {
+      return false;
+    }
+    for (ProvisioningUpdatableAttributeAndValue matchingId : GrouperUtil.nonNull(targetProvisioningUpdatable.getMatchingIdAttributeNameToValues())) {
+      if (matchingIds.contains(matchingId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * GRP-7727: matching ids of active entities in grouper which have a match error and are not linked to a target entity, e.g. two
+   * target entities have the same matching id.  The target entities with these matching ids are not linked to anything, 
+   * but they are not unknown to grouper, so they should not be deleted
+   * @return the matching ids
+   */
+  private Set<ProvisioningUpdatableAttributeAndValue> collectMatchErrorMatchingIdsEntities() {
+    
+    Set<ProvisioningUpdatableAttributeAndValue> result = new HashSet<ProvisioningUpdatableAttributeAndValue>();
+    
+    for (ProvisioningEntityWrapper provisioningEntityWrapper : GrouperUtil.nonNull(
+        this.getGrouperProvisioner().retrieveGrouperProvisioningData().getProvisioningEntityWrappers())) {
+      
+      if (provisioningEntityWrapper.getErrorCode() != GcGrouperSyncErrorCode.MAT || provisioningEntityWrapper.getGrouperTargetEntity() == null 
+          || provisioningEntityWrapper.getTargetProvisioningEntity() != null) {
+        continue;
+      }
+      
+      // if it is not in grouper anymore then it is ok to delete what it matches
+      GcGrouperSyncMember gcGrouperSyncMember = provisioningEntityWrapper.getGcGrouperSyncMember();
+      if (provisioningEntityWrapper.getProvisioningStateEntity().isDelete() 
+          || (gcGrouperSyncMember != null && !gcGrouperSyncMember.isProvisionable())) {
+        continue;
+      }
+      
+      result.addAll(GrouperUtil.nonNull(provisioningEntityWrapper.getGrouperTargetEntity().getMatchingIdAttributeNameToValues()));
+    }
+    return result;
+  }
+
   public void compareTargetEntities(Collection<ProvisioningEntityWrapper> provisioningEntityWrappers) { 
 
     if (GrouperUtil.length(provisioningEntityWrappers) == 0) {
@@ -1395,6 +1569,8 @@ public class GrouperProvisioningCompare {
     Set<ProvisioningEntityWrapper> provisioningEntityWrappersForDelete = new HashSet<ProvisioningEntityWrapper>();
     
     List<ProvisioningEntity> provisioningEntitiesToUpdate = new ArrayList<ProvisioningEntity>();
+    
+    Set<ProvisioningUpdatableAttributeAndValue> matchErrorMatchingIds = collectMatchErrorMatchingIdsEntities();
     
     for (ProvisioningEntityWrapper provisioningEntityWrapper: GrouperUtil.nonNull(provisioningEntityWrappers)) {
       
@@ -1443,6 +1619,13 @@ public class GrouperProvisioningCompare {
             // we dont have a grouper representation or we know its a delete, and the entity exists in target
             if ( (provisioningEntityWrapper.getGrouperTargetEntity() == null || provisioningEntityWrapper.getProvisioningStateEntity().isDelete()
                 || !provisioningEntityWrapper.getProvisioningStateEntity().isInGrouper()) && provisioningEntityWrapper.getTargetProvisioningEntity() != null) { 
+              
+              // GRP-7727: only in the target, but matches something in grouper which has a match error.  Leave it alone
+              if (provisioningEntityWrapper.getGrouperTargetEntity() == null 
+                  && hasMatchingId(provisioningEntityWrapper.getTargetProvisioningEntity(), matchErrorMatchingIds)) {
+                GrouperUtil.mapAddValue(this.getGrouperProvisioner().getDebugMap(), "targetEntitiesKeptDueToMatchError", 1);
+                continue;
+              }
               
               // if we are deleting entities, delete it
               if (this.grouperProvisioner.retrieveGrouperProvisioningBehavior().isDeleteEntities()) {
@@ -1586,6 +1769,36 @@ public class GrouperProvisioningCompare {
 
   }
   
+  /**
+   * GRP-7727: matching ids of active groups in grouper which have a match error and are not linked to a target group, e.g. two
+   * target groups have the same matching id.  The target groups with these matching ids are not linked to anything, 
+   * but they are not unknown to grouper, so they should not be deleted
+   * @return the matching ids
+   */
+  private Set<ProvisioningUpdatableAttributeAndValue> collectMatchErrorMatchingIdsGroups() {
+    
+    Set<ProvisioningUpdatableAttributeAndValue> result = new HashSet<ProvisioningUpdatableAttributeAndValue>();
+    
+    for (ProvisioningGroupWrapper provisioningGroupWrapper : GrouperUtil.nonNull(
+        this.getGrouperProvisioner().retrieveGrouperProvisioningData().getProvisioningGroupWrappers())) {
+      
+      if (provisioningGroupWrapper.getErrorCode() != GcGrouperSyncErrorCode.MAT || provisioningGroupWrapper.getGrouperTargetGroup() == null 
+          || provisioningGroupWrapper.getTargetProvisioningGroup() != null) {
+        continue;
+      }
+      
+      // if it is not in grouper anymore then it is ok to delete what it matches
+      GcGrouperSyncGroup gcGrouperSyncGroup = provisioningGroupWrapper.getGcGrouperSyncGroup();
+      if (provisioningGroupWrapper.getProvisioningStateGroup().isDelete() 
+          || (gcGrouperSyncGroup != null && !gcGrouperSyncGroup.isProvisionable())) {
+        continue;
+      }
+      
+      result.addAll(GrouperUtil.nonNull(provisioningGroupWrapper.getGrouperTargetGroup().getMatchingIdAttributeNameToValues()));
+    }
+    return result;
+  }
+
   public void compareTargetGroups(Collection<ProvisioningGroupWrapper> provisioningGroupWrappers) { 
 
     if (GrouperUtil.length(provisioningGroupWrappers) == 0) {
@@ -1615,6 +1828,8 @@ public class GrouperProvisioningCompare {
     Set<ProvisioningGroupWrapper> provisioningGroupWrappersForDelete = new HashSet<ProvisioningGroupWrapper>();
     
     List<ProvisioningGroup> provisioningGroupsToUpdate = new ArrayList<>();
+    
+    Set<ProvisioningUpdatableAttributeAndValue> matchErrorMatchingIds = collectMatchErrorMatchingIdsGroups();
     
     for (ProvisioningGroupWrapper provisioningGroupWrapper: GrouperUtil.nonNull(provisioningGroupWrappers)) {
       
@@ -1657,6 +1872,13 @@ public class GrouperProvisioningCompare {
           if (provisioningGroupWrapper.getProvisioningStateGroup().isSelectResultProcessed()) {
             
             if ( (provisioningGroupWrapper.getGrouperTargetGroup() == null || provisioningGroupWrapper.getProvisioningStateGroup().isDelete()) && provisioningGroupWrapper.getTargetProvisioningGroup() != null) { 
+              
+              // GRP-7727: only in the target, but matches something in grouper which has a match error.  Leave it alone
+              if (provisioningGroupWrapper.getGrouperTargetGroup() == null 
+                  && hasMatchingId(provisioningGroupWrapper.getTargetProvisioningGroup(), matchErrorMatchingIds)) {
+                GrouperUtil.mapAddValue(this.getGrouperProvisioner().getDebugMap(), "targetGroupsKeptDueToMatchError", 1);
+                continue;
+              }
               
               if (this.grouperProvisioner.retrieveGrouperProvisioningBehavior().isDeleteGroups()) {
                 provisioningGroupWrappersForDelete.add(provisioningGroupWrapper);
@@ -2244,6 +2466,8 @@ public class GrouperProvisioningCompare {
 
 
   public void compareTargetObjects() {
+
+    this.matchErrorMembershipValues = null;
     compareTargetGroups(grouperProvisioner.retrieveGrouperProvisioningData().getProvisioningGroupWrappers());
     compareTargetEntities(grouperProvisioner.retrieveGrouperProvisioningData().getProvisioningEntityWrappers());
     compareTargetMemberships(grouperProvisioner.retrieveGrouperProvisioningData().getProvisioningMembershipWrappers());

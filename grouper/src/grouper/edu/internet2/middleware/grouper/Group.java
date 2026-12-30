@@ -47,7 +47,6 @@ import static edu.internet2.middleware.grouper.hooks.examples.GroupTypeTupleIncl
 import static edu.internet2.middleware.grouper.hooks.examples.GroupTypeTupleIncludeExcludeHook.systemOfRecordExtensionSuffix;
 
 import java.sql.Timestamp;
-import java.text.SimpleDateFormat;
 import java.util.Collection;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -145,6 +144,7 @@ import edu.internet2.middleware.grouper.hibernate.HibernateSession;
 import edu.internet2.middleware.grouper.hooks.GroupHooks;
 import edu.internet2.middleware.grouper.hooks.beans.HooksGroupBean;
 import edu.internet2.middleware.grouper.hooks.examples.GroupTypeTupleIncludeExcludeHook;
+import edu.internet2.middleware.grouper.hooks.examples.IncludeExcludeRenameAuthorization;
 import edu.internet2.middleware.grouper.hooks.logic.GrouperHookType;
 import edu.internet2.middleware.grouper.hooks.logic.GrouperHooksUtils;
 import edu.internet2.middleware.grouper.hooks.logic.HookVeto;
@@ -160,6 +160,7 @@ import edu.internet2.middleware.grouper.internal.util.U;
 import edu.internet2.middleware.grouper.log.EventLog;
 import edu.internet2.middleware.grouper.member.SearchStringEnum;
 import edu.internet2.middleware.grouper.member.SortStringEnum;
+import edu.internet2.middleware.grouper.membership.MembershipDateAudit;
 import edu.internet2.middleware.grouper.membership.MembershipType;
 import edu.internet2.middleware.grouper.misc.CompositeType;
 import edu.internet2.middleware.grouper.misc.E;
@@ -1467,6 +1468,8 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
 
             //we are already a member, lets see if the dates match up
             boolean hasChange = false;
+            final Timestamp oldEnabledTime = membership.getEnabledTime();
+            final Timestamp oldDisabledTime = membership.getDisabledTime();
             if (!GrouperUtil.equals(startDate, membership.getEnabledTime())) {
               hasChange = true;
               membership.setEnabledTime(startDate == null ? null : new Timestamp(startDate.getTime()));
@@ -1487,21 +1490,19 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
                       
                       if (!hibernateHandlerBean.isCallerWillCreateAudit()) {
                         
-                        SimpleDateFormat sdf = new SimpleDateFormat("yyyy/MM/dd h:mm a");
-                        String enabledTimeString = membership.getEnabledTime() == null ? null : sdf.format(membership.getEnabledTime());
-                        String disabledTimeString = membership.getDisabledTime() == null ? null : sdf.format(membership.getDisabledTime());
-                        
                         AuditEntry auditEntry = new AuditEntry(AuditTypeBuiltin.MEMBERSHIP_GROUP_UPDATE, "id", 
                             membership.getUuid(), "fieldId", field.getUuid(),
                                 "fieldName", field.getName(), "memberId",  membership.getMemberUuid(),
                                 "membershipType", membership.getType(), 
                                 "groupId", Group.this.getUuid(), "groupName", Group.this.getName());
+                        MembershipDateAudit.assignTimes(auditEntry, membership.getEnabledTime(), membership.getDisabledTime());
+                        MembershipDateAudit.assignOldTimes(auditEntry, oldEnabledTime, oldDisabledTime);
                                 
                         auditEntry.setDescription("Updated membership: group: " + Group.this.getName()
                             + ", subject: " + subject.getSource().getId() + "." + subject.getId() + ", field: "
                             + field.getName()
-                            + ", enabledTime: " + enabledTimeString
-                            + ", disabledTime: " + disabledTimeString);
+                            + MembershipDateAudit.timesDescription(oldEnabledTime, oldDisabledTime,
+                                membership.getEnabledTime(), membership.getDisabledTime()));
                         auditEntry.saveOrUpdate(true);
                       }
                       
@@ -1726,10 +1727,13 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
                           "fieldName", f.getName(), "memberId",  membership.getMemberUuid(),
                           "membershipType", membership.getType(), 
                           "groupId", Group.this.getUuid(), "groupName", Group.this.getName());
+                  // record the start and end dates the membership was added with, the membership row
+                  // only keeps the current ones
+                  MembershipDateAudit.assignTimes(auditEntry, startDate, endDate);
                           
                   auditEntry.setDescription("Added membership: group: " + Group.this.getName()
                       + ", subject: " + subj.getSource().getId() + "." + subj.getId() + ", field: "
-                      + f.getName());
+                      + f.getName() + MembershipDateAudit.timesDescription(startDate, endDate));
                   auditEntry.saveOrUpdate(true);
                 }
 
@@ -2044,6 +2048,10 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
     final String errorMessageSuffix = ", stem name: " + this.name + ", group extension: " + this.extension
       + ", group dExtension: " + this.displayExtension + ", uuid: " + this.uuid + ", ";
 
+    // SECURITY: check ADMIN before the reference check below, so a caller who cannot delete this
+    // group is not told which scripted groups and privacy realms reference it
+    GroupDeleteReferenceCheck.assertCanAdminBeforeReferenceCheck(this, errorMessageSuffix);
+
     // check if this group is referenced by any scripted groups
     List<String> referencingConfigs = new ArrayList<>();
 
@@ -2055,9 +2063,8 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
     List<String> dependentGroupNames = new GcDbAccess()
         .sql("select distinct depen_group_name from grouper_sql_dependency_group_v where owner_group_name = ? and depen_group_name is not null")
         .addBindVar(this.name).selectList(String.class);
-    for (String groupName : GrouperUtil.nonNull(dependentGroupNames)) {
-      referencingConfigs.add("scripted group '" + groupName + "'");
-    }
+    // SECURITY: name only the dependent groups the caller can VIEW, count the rest
+    GroupDeleteReferenceCheck.addDependentGroupReferences(referencingConfigs, dependentGroupNames);
 
     // check if this group is referenced by any privacy realm configs
     GrouperDataEngine grouperDataEngine = new GrouperDataEngine();
@@ -8570,6 +8577,8 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
       }
       
       if (changed) {
+        // caller must be ADMIN on this related group too, not only on the group being stored
+        IncludeExcludeRenameAuthorization.assertCanRenameRelatedGroup(this, overallGroup);
         GrouperDAOFactory.getFactory().getGroup().update(overallGroup);
       } 
       
@@ -8613,6 +8622,8 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
       }
         
       if(changed) {
+        // caller must be ADMIN on this related group too, not only on the group being stored
+        IncludeExcludeRenameAuthorization.assertCanRenameRelatedGroup(this, systemOfRecordGroup);
         GrouperDAOFactory.getFactory().getGroup().update(systemOfRecordGroup);
       }
       
@@ -8654,6 +8665,8 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
       }
       
       if (changed) {
+        // caller must be ADMIN on this related group too, not only on the group being stored
+        IncludeExcludeRenameAuthorization.assertCanRenameRelatedGroup(this, includeGroup);
         GrouperDAOFactory.getFactory().getGroup().update(includeGroup);
       }
       
@@ -8695,6 +8708,8 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
       }
       
       if (changed) {
+        // caller must be ADMIN on this related group too, not only on the group being stored
+        IncludeExcludeRenameAuthorization.assertCanRenameRelatedGroup(this, excludeGroup);
         GrouperDAOFactory.getFactory().getGroup().update(excludeGroup);
       }
       
@@ -8736,6 +8751,8 @@ public class Group extends GrouperAPI implements Role, GrouperHasContext, Owner,
       }
       
       if (changed) {
+        // caller must be ADMIN on this related group too, not only on the group being stored
+        IncludeExcludeRenameAuthorization.assertCanRenameRelatedGroup(this, systemOfRecordAndIncludes);
         GrouperDAOFactory.getFactory().getGroup().update(systemOfRecordAndIncludes);
       }
       

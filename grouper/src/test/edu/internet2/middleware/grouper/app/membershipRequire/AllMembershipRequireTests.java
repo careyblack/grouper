@@ -19,6 +19,8 @@
  */
 package edu.internet2.middleware.grouper.app.membershipRequire;
 
+import edu.internet2.middleware.grouper.app.config.check.membershipRequire.MembershipRequireConfigurationCheckTest;
+import edu.internet2.middleware.grouper.app.customComposite.GrouperCustomCompositeTest;
 import junit.framework.Test;
 import junit.framework.TestSuite;
 
@@ -34,7 +36,13 @@ public class AllMembershipRequireTests {
   public static Test suite() {
     TestSuite suite = new TestSuite("Test for edu.internet2.middleware.grouper.loader.db");
     //$JUnit-BEGIN$
+    suite.addTestSuite(GrouperMembershipRequireChangeDaoTest.class);
     suite.addTestSuite(MembershipRequireEngineTest.class);
+    suite.addTestSuite(MembershipRequireAdminTest.class);
+    suite.addTestSuite(GrouperCustomCompositeTest.class);
+    suite.addTestSuite(MembershipRequireConfigurationCheckTest.class);
+    suite.addTestSuite(MembershipRequireMoveTest.class);
+    suite.addTestSuite(MembershipRequireNestedFolderTest.class);
     //$JUnit-END$
     return suite;
   }

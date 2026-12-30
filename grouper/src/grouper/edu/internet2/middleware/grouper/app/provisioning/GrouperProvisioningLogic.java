@@ -203,6 +203,226 @@ public class GrouperProvisioningLogic {
   }
 
   /**
+   * GRP-7718: a deleted (or no longer provisionable) group and an active group can be the same object in the target, e.g. a group was
+   * deleted and another took over its name before the next sync.  The target group belongs to the active one, so unlink
+   * the deleted one, else the target group would be deleted (or its memberships removed) while it is in use.
+   * Call this after groups are looked up in the target and before anything is compared or sent to the target
+   */
+  public void unlinkDeletedGroupsFromActiveTargets() {
+
+    // each lookup returns its own copy of the target object, so compare the matching attributes
+    Map<MultiKey, ProvisioningGroupWrapper> targetKeyToActiveWrapper = new HashMap<MultiKey, ProvisioningGroupWrapper>();
+    // active and in the target, but not necessarily selected from the target
+    Set<MultiKey> grouperKeysOfActive = new HashSet<MultiKey>();
+    List<ProvisioningGroupWrapper> deletedWrappers = new ArrayList<ProvisioningGroupWrapper>();
+
+    for (ProvisioningGroupWrapper provisioningGroupWrapper : GrouperUtil.nonNull(this.getGrouperProvisioner().retrieveGrouperProvisioningData().getProvisioningGroupWrappers())) {
+
+      // only in the target
+      if (provisioningGroupWrapper.getGrouperTargetGroup() == null) {
+        continue;
+      }
+
+      GcGrouperSyncGroup gcGrouperSyncGroup = provisioningGroupWrapper.getGcGrouperSyncGroup();
+
+      if (provisioningGroupWrapper.getProvisioningStateGroup().isDelete() || (gcGrouperSyncGroup != null && !gcGrouperSyncGroup.isProvisionable())) {
+        deletedWrappers.add(provisioningGroupWrapper);
+        continue;
+      }
+
+      if (provisioningGroupWrapper.getTargetProvisioningGroup() != null) {
+        MultiKey targetKey = matchingAttributesKeyGroup(provisioningGroupWrapper.getTargetProvisioningGroup(), true);
+        if (targetKey != null) {
+          targetKeyToActiveWrapper.put(targetKey, provisioningGroupWrapper);
+        }
+      }
+
+      if (gcGrouperSyncGroup != null && GrouperUtil.booleanValue(gcGrouperSyncGroup.getInTarget(), false)) {
+        MultiKey grouperKey = matchingAttributesKeyGroup(provisioningGroupWrapper.getGrouperTargetGroup(), false);
+        if (grouperKey != null) {
+          grouperKeysOfActive.add(grouperKey);
+        }
+      }
+    }
+
+    int unlinkedCount = 0;
+
+    for (ProvisioningGroupWrapper deletedWrapper : deletedWrappers) {
+
+      ProvisioningGroup targetGroup = deletedWrapper.getTargetProvisioningGroup();
+
+      if (targetGroup != null) {
+
+        MultiKey targetKey = matchingAttributesKeyGroup(targetGroup, true);
+        ProvisioningGroupWrapper activeWrapper = targetKey == null ? null : targetKeyToActiveWrapper.get(targetKey);
+        if (activeWrapper == null) {
+          continue;
+        }
+        // if they have the same copy, then unlinking the deleted one also unlinks the active one, so link that again
+        ProvisioningGroup activeTargetGroup = activeWrapper.getTargetProvisioningGroup();
+        deletedWrapper.setTargetProvisioningGroup(null);
+        activeWrapper.setTargetProvisioningGroup(activeTargetGroup);
+        activeTargetGroup.setProvisioningGroupWrapper(activeWrapper);
+
+      } else {
+
+        // if it was selected and is not there then it will not be deleted.  If it was not selected, it is deleted by its Grouper values
+        if (deletedWrapper.getProvisioningStateGroup().isSelectResultProcessed()) {
+          continue;
+        }
+        MultiKey grouperKey = matchingAttributesKeyGroup(deletedWrapper.getGrouperTargetGroup(), false);
+        if (grouperKey == null || !grouperKeysOfActive.contains(grouperKey)) {
+          continue;
+        }
+      }
+
+      // selected and not in the target means there is nothing to delete or update
+      deletedWrapper.getProvisioningStateGroup().setSelectResultProcessed(true);
+      unlinkedCount++;
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Deleted group has the same target group as an active group, so the target group is kept: " + deletedWrapper);
+      }
+    }
+
+    if (unlinkedCount > 0) {
+      GrouperUtil.mapAddValue(this.getGrouperProvisioner().getDebugMap(), "deletedGroupsUnlinkedFromActiveTargets", unlinkedCount);
+    }
+  }
+
+  /**
+   * @param provisioningGroup
+   * @param onlySelected true to only use matching attributes which are selected from the target
+   * @return the values of the matching attributes as used in compares, or null if there are none
+   */
+  private MultiKey matchingAttributesKeyGroup(ProvisioningGroup provisioningGroup, boolean onlySelected) {
+    boolean hasValue = false;
+    List<Object> values = new ArrayList<Object>();
+    for (GrouperProvisioningConfigurationAttribute matchingAttribute : GrouperUtil.nonNull(this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration().getGroupMatchingAttributes())) {
+      Object value = null;
+      if (!onlySelected || matchingAttribute.isSelect()) {
+        value = provisioningGroup.retrieveAttributeValue(matchingAttribute.getName());
+      }
+      if (GrouperUtil.isBlank(value)) {
+        values.add(null);
+        continue;
+      }
+      hasValue = true;
+      values.add(this.getGrouperProvisioner().retrieveGrouperProvisioningCompare().attributeValueForCompareGroup(matchingAttribute.getName(), value));
+    }
+    return hasValue ? new MultiKey(values.toArray()) : null;
+  }
+
+  /**
+   * GRP-7718: a deleted (or no longer provisionable) entity and an active entity can be the same object in the target, e.g. an entity was
+   * deleted and another took over its name before the next sync.  The target entity belongs to the active one, so unlink
+   * the deleted one, else the target entity would be deleted (or its memberships removed) while it is in use.
+   * Call this after entities are looked up in the target and before anything is compared or sent to the target
+   */
+  public void unlinkDeletedEntitiesFromActiveTargets() {
+
+    // each lookup returns its own copy of the target object, so compare the matching attributes
+    Map<MultiKey, ProvisioningEntityWrapper> targetKeyToActiveWrapper = new HashMap<MultiKey, ProvisioningEntityWrapper>();
+    // active and in the target, but not necessarily selected from the target
+    Set<MultiKey> grouperKeysOfActive = new HashSet<MultiKey>();
+    List<ProvisioningEntityWrapper> deletedWrappers = new ArrayList<ProvisioningEntityWrapper>();
+
+    for (ProvisioningEntityWrapper provisioningEntityWrapper : GrouperUtil.nonNull(this.getGrouperProvisioner().retrieveGrouperProvisioningData().getProvisioningEntityWrappers())) {
+
+      // only in the target
+      if (provisioningEntityWrapper.getGrouperTargetEntity() == null) {
+        continue;
+      }
+
+      GcGrouperSyncMember gcGrouperSyncMember = provisioningEntityWrapper.getGcGrouperSyncMember();
+
+      if (provisioningEntityWrapper.getProvisioningStateEntity().isDelete() || (gcGrouperSyncMember != null && !gcGrouperSyncMember.isProvisionable())) {
+        deletedWrappers.add(provisioningEntityWrapper);
+        continue;
+      }
+
+      if (provisioningEntityWrapper.getTargetProvisioningEntity() != null) {
+        MultiKey targetKey = matchingAttributesKeyEntity(provisioningEntityWrapper.getTargetProvisioningEntity(), true);
+        if (targetKey != null) {
+          targetKeyToActiveWrapper.put(targetKey, provisioningEntityWrapper);
+        }
+      }
+
+      if (gcGrouperSyncMember != null && GrouperUtil.booleanValue(gcGrouperSyncMember.getInTarget(), false)) {
+        MultiKey grouperKey = matchingAttributesKeyEntity(provisioningEntityWrapper.getGrouperTargetEntity(), false);
+        if (grouperKey != null) {
+          grouperKeysOfActive.add(grouperKey);
+        }
+      }
+    }
+
+    int unlinkedCount = 0;
+
+    for (ProvisioningEntityWrapper deletedWrapper : deletedWrappers) {
+
+      ProvisioningEntity targetEntity = deletedWrapper.getTargetProvisioningEntity();
+
+      if (targetEntity != null) {
+
+        MultiKey targetKey = matchingAttributesKeyEntity(targetEntity, true);
+        ProvisioningEntityWrapper activeWrapper = targetKey == null ? null : targetKeyToActiveWrapper.get(targetKey);
+        if (activeWrapper == null) {
+          continue;
+        }
+        // if they have the same copy, then unlinking the deleted one also unlinks the active one, so link that again
+        ProvisioningEntity activeTargetEntity = activeWrapper.getTargetProvisioningEntity();
+        deletedWrapper.setTargetProvisioningEntity(null);
+        activeWrapper.setTargetProvisioningEntity(activeTargetEntity);
+        activeTargetEntity.setProvisioningEntityWrapper(activeWrapper);
+
+      } else {
+
+        // if it was selected and is not there then it will not be deleted.  If it was not selected, it is deleted by its Grouper values
+        if (deletedWrapper.getProvisioningStateEntity().isSelectResultProcessed()) {
+          continue;
+        }
+        MultiKey grouperKey = matchingAttributesKeyEntity(deletedWrapper.getGrouperTargetEntity(), false);
+        if (grouperKey == null || !grouperKeysOfActive.contains(grouperKey)) {
+          continue;
+        }
+      }
+
+      // selected and not in the target means there is nothing to delete or update
+      deletedWrapper.getProvisioningStateEntity().setSelectResultProcessed(true);
+      unlinkedCount++;
+      if (LOG.isDebugEnabled()) {
+        LOG.debug("Deleted entity has the same target entity as an active entity, so the target entity is kept: " + deletedWrapper);
+      }
+    }
+
+    if (unlinkedCount > 0) {
+      GrouperUtil.mapAddValue(this.getGrouperProvisioner().getDebugMap(), "deletedEntitiesUnlinkedFromActiveTargets", unlinkedCount);
+    }
+  }
+
+  /**
+   * @param provisioningEntity
+   * @param onlySelected true to only use matching attributes which are selected from the target
+   * @return the values of the matching attributes as used in compares, or null if there are none
+   */
+  private MultiKey matchingAttributesKeyEntity(ProvisioningEntity provisioningEntity, boolean onlySelected) {
+    boolean hasValue = false;
+    List<Object> values = new ArrayList<Object>();
+    for (GrouperProvisioningConfigurationAttribute matchingAttribute : GrouperUtil.nonNull(this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration().getEntityMatchingAttributes())) {
+      Object value = null;
+      if (!onlySelected || matchingAttribute.isSelect()) {
+        value = provisioningEntity.retrieveAttributeValue(matchingAttribute.getName());
+      }
+      if (GrouperUtil.isBlank(value)) {
+        values.add(null);
+        continue;
+      }
+      hasValue = true;
+      values.add(this.getGrouperProvisioner().retrieveGrouperProvisioningCompare().attributeValueForCompareEntity(matchingAttribute.getName(), value));
+    }
+    return hasValue ? new MultiKey(values.toArray()) : null;
+  }
+
+  /**
    * GRP-7436: pull group and entity containers whose Grouper-side or target-side object matches a
    * configured ignoreIfMatchesValue.  Called in full and incremental sync after groups and entities are
    * matched (and missing ones retrieved), before insertGroups / insertEntities.  The pulled containers
@@ -622,7 +842,8 @@ public class GrouperProvisioningLogic {
     this.getGrouperProvisioner().getGcGrouperSyncJob().setErrorMessage(null);
     this.getGrouperProvisioner().getGcGrouperSyncJob().setErrorTimestamp(null);
     
-    garbageCollectAndLogMemoryIfDebug(debugMap, "Start");
+    debugMap.put("heapMaxMb", Runtime.getRuntime().maxMemory() / (1024 * 1024));
+    logMemory("Start");
 
     {
       debugMap.put("state", "propagateProvisioningAttributes");
@@ -648,7 +869,7 @@ public class GrouperProvisioningLogic {
     debugMap.put("state", "retrieveAllDataFromGrouperAndTarget");
     grouperProvisioner.retrieveGrouperProvisioningLogic().retrieveAllData();
     
-    garbageCollectAndLogMemoryIfDebug(debugMap, "AfterRetrieveAllData");
+    logMemory("AfterRetrieveAllData");
     
     debugMap.put("state", "clearInvalidErrors");
     clearInvalidErrors();
@@ -725,6 +946,10 @@ public class GrouperProvisioningLogic {
     this.grouperProvisioner.retrieveGrouperProvisioningLogic().retrieveIndividualMissingEntities();
     
     assignRecalcForGroupsAndEntities();
+    
+    debugMap.put("state", "unlinkDeletedFromActiveTargets");
+    this.unlinkDeletedGroupsFromActiveTargets();
+    this.unlinkDeletedEntitiesFromActiveTargets();
     
     // GRP-7436: groups / entities are matched; pull the ignoreIfMatchesValue ones before anything is
     // loaded to the sync tables or inserted
@@ -830,6 +1055,10 @@ public class GrouperProvisioningLogic {
     for (ProvisioningMembershipWrapper provisioningMembershipWrapper : GrouperUtil.nonNull(this.getGrouperProvisioner().retrieveGrouperProvisioningData().getProvisioningMembershipWrappers())) {
       provisioningMembershipWrapper.getProvisioningStateMembership().setRecalcObject(this.getGrouperProvisioner().retrieveGrouperProvisioningBehavior().isSelectMembershipsForRecalc());
     }
+
+    // again, since retrieving memberships can link groups and entities
+    this.unlinkDeletedGroupsFromActiveTargets();
+    this.unlinkDeletedEntitiesFromActiveTargets();
 
     this.grouperProvisioner.retrieveGrouperProvisioningSyncDao().processResultsSelectGroupsFull(this.grouperProvisioner.retrieveGrouperProvisioningData().getProvisioningGroupWrappers());
     this.grouperProvisioner.retrieveGrouperProvisioningSyncDao().processResultsSelectEntitiesFull(this.grouperProvisioner.retrieveGrouperProvisioningData().getProvisioningEntityWrappers());
@@ -3534,13 +3763,34 @@ public class GrouperProvisioningLogic {
     // build group attribute catalog row data (one row per distinct attribute_name)
     List<Object[]> groupAttributeRowData = this.buildProvisioningAttrCatalogRowData(groupAttrCatalog, grouperSyncInternalId, nowMicros);
 
+    // GRP-7558: pass the existing value rows of the users and groups in this run (new ones have none), so
+    // unchanged values keep their rows and changed values are updated in place, not deleted and re-inserted
+    Set<Long> existingUserInternalIds = new LinkedHashSet<Long>();
+    for (String targetUserId : targetUserIdToRecord.keySet()) {
+      Long existingInternalId = existingUserTargetIdToInternalId.get(targetUserId);
+      if (existingInternalId != null) {
+        existingUserInternalIds.add(existingInternalId);
+      }
+    }
+    Set<Long> existingGroupInternalIds = new LinkedHashSet<Long>();
+    for (String targetGroupId : targetGroupIdToRecord.keySet()) {
+      Long existingInternalId = existingGroupTargetIdToInternalId.get(targetGroupId);
+      if (existingInternalId != null) {
+        existingGroupInternalIds.add(existingInternalId);
+      }
+    }
+
     // build user attribute value row data
     List<Object[]> userAttributeValueRowData = this.buildProvisioningAttributeValueRowData(
-        userAttributeRecords, TableIndexType.provUserAttrValue, valueStringToDictionaryInternalId, nowMicros);
+        userAttributeRecords, TableIndexType.provUserAttrValue, valueStringToDictionaryInternalId, nowMicros,
+        this.fetchExistingGenericProvisioningValueRows("grouper_prov_user_attr_value",
+            "prov_user_attr_internal_id", "prov_user_internal_id", existingUserInternalIds));
 
     // build group attribute value row data
     List<Object[]> groupAttributeValueRowData = this.buildProvisioningAttributeValueRowData(
-        groupAttributeRecords, TableIndexType.provGroupAttrValue, valueStringToDictionaryInternalId, nowMicros);
+        groupAttributeRecords, TableIndexType.provGroupAttrValue, valueStringToDictionaryInternalId, nowMicros,
+        this.fetchExistingGenericProvisioningValueRows("grouper_prov_group_attr_value",
+            "prov_group_attr_internal_id", "prov_group_internal_id", existingGroupInternalIds));
 
     // build role row data (roles only accumulate, no deletes)
     // always include the default role so every membership has a non-null role FK
@@ -4136,18 +4386,17 @@ public class GrouperProvisioningLogic {
     return result;
   }
   
-  private List<Object[]> buildProvisioningAttributeValueRowData(List<GenericProvisioningAttributeRecord> attributeRecords,
-      TableIndexType tableIndexType, Map<String, Long> valueStringToDictionaryInternalId, long nowMicros) {
-    return this.buildProvisioningAttributeValueRowData(attributeRecords, tableIndexType,
-        valueStringToDictionaryInternalId, nowMicros, null);
-  }
-
   /**
    * build value rows for grouper_prov_user_attr_value / grouper_prov_group_attr_value
    * (internal_id, attr catalog id, object id, value_integer, value_dictionary_internal_id, last_updated).
    * GRP-7474: when existing value rows are passed, a value that is already stored for the same object,
    * attribute, and value keeps that row's internal_id and last_updated, so the table sync sees an identical
-   * row and does nothing.  Only values that are not stored yet get a new internal_id.
+   * row and does nothing.
+   * GRP-7558: a value with no exact match takes over an unused existing row of the same object and attribute
+   * (same internal_id, new value, last_updated now), so the table sync updates it in place instead of deleting
+   * the old row and inserting a new one, which left readers with no value in between.  Exact matches are claimed
+   * first so unchanged values of a multi-valued attribute keep their rows.  Only values beyond the existing rows
+   * get a new internal_id, and only existing rows with no value left are deleted.
    * @param existingValueRows object internal_id to its existing value rows, or null to always reserve new ids
    */
   private List<Object[]> buildProvisioningAttributeValueRowData(List<GenericProvisioningAttributeRecord> attributeRecords,
@@ -4163,8 +4412,11 @@ public class GrouperProvisioningLogic {
     List<Object[]> newRows = new ArrayList<Object[]>();
 
     for (GenericProvisioningAttributeRecord attributeRecord : attributeRecords) {
-      List<ExistingGenericProvisioningValueRow> existingRowsForObject = existingValueRows == null ? null
-          : existingValueRows.get(attributeRecord.objectInternalId);
+      List<ExistingGenericProvisioningValueRow> existingRowsForObject = GrouperUtil.nonNull(existingValueRows == null ? null
+          : existingValueRows.get(attributeRecord.objectInternalId));
+
+      // rows for this attribute's values, internal_id (index 0) is null until an existing row or a new id is assigned
+      List<Object[]> rowsForRecord = new ArrayList<Object[]>();
       for (GenericProvisioningTypedValue typedValue : attributeRecord.values) {
         Long valueInteger = typedValue.valueInteger;
         Long valueDictionaryInternalId = null;
@@ -4178,29 +4430,42 @@ public class GrouperProvisioningLogic {
           }
           // else: empty string value → emit row with both value columns NULL
         }
+        rowsForRecord.add(new Object[] {null, attributeRecord.internalId,
+            attributeRecord.objectInternalId, valueInteger, valueDictionaryInternalId, nowMicros});
+      }
 
-        // reuse an unused existing row with the same attribute and value (multi-valued attributes can
-        // have several rows for one attribute, each existing row is reused at most once)
-        ExistingGenericProvisioningValueRow match = null;
-        for (ExistingGenericProvisioningValueRow existingRow : GrouperUtil.nonNull(existingRowsForObject)) {
+      // first reuse an unused existing row with the same attribute and value, as is (multi-valued attributes
+      // can have several rows for one attribute, each existing row is reused at most once)
+      for (Object[] row : rowsForRecord) {
+        for (ExistingGenericProvisioningValueRow existingRow : existingRowsForObject) {
           if (!existingRow.used && existingRow.attrInternalId == attributeRecord.internalId
-              && Objects.equals(existingRow.valueInteger, valueInteger)
-              && Objects.equals(existingRow.valueDictionaryInternalId, valueDictionaryInternalId)) {
-            match = existingRow;
+              && Objects.equals(existingRow.valueInteger, row[3])
+              && Objects.equals(existingRow.valueDictionaryInternalId, row[4])) {
+            existingRow.used = true;
+            row[0] = existingRow.internalId;
+            row[5] = existingRow.lastUpdated;
             break;
           }
         }
-        if (match != null) {
-          match.used = true;
-          result.add(new Object[] {match.internalId, attributeRecord.internalId,
-              attributeRecord.objectInternalId, valueInteger, valueDictionaryInternalId, match.lastUpdated});
-        } else {
-          Object[] row = new Object[] {null, attributeRecord.internalId,
-              attributeRecord.objectInternalId, valueInteger, valueDictionaryInternalId, nowMicros};
-          result.add(row);
+      }
+
+      // GRP-7558: then a changed value takes over a leftover row of the same attribute, keeping its internal_id
+      // with the new value and last_updated now, so it is updated in place
+      for (Object[] row : rowsForRecord) {
+        if (row[0] == null) {
+          for (ExistingGenericProvisioningValueRow existingRow : existingRowsForObject) {
+            if (!existingRow.used && existingRow.attrInternalId == attributeRecord.internalId) {
+              existingRow.used = true;
+              row[0] = existingRow.internalId;
+              break;
+            }
+          }
+        }
+        if (row[0] == null) {
           newRows.add(row);
         }
       }
+      result.addAll(rowsForRecord);
     }
 
     if (newRows.size() > 0) {
@@ -4281,6 +4546,42 @@ public class GrouperProvisioningLogic {
     Map<Long, List<ExistingGenericProvisioningValueRow>> result = new HashMap<Long, List<ExistingGenericProvisioningValueRow>>();
     List<Object[]> rows = new GcDbAccess().connectionName("grouper").sql(sql)
         .addBindVar(grouperSyncInternalId).selectList(Object[].class);
+    this.addExistingGenericProvisioningValueRows(result, rows);
+    return result;
+  }
+
+  /**
+   * GRP-7558: load the existing value rows of some users or groups (the ones in an incremental run), grouped by object
+   * @param tableName grouper_prov_user_attr_value or grouper_prov_group_attr_value
+   * @param attrColumn prov_user_attr_internal_id or prov_group_attr_internal_id
+   * @param objectColumn prov_user_internal_id or prov_group_internal_id
+   * @param objectInternalIds internal_ids of the users or groups
+   * @return object internal_id to its value rows, never null
+   */
+  private Map<Long, List<ExistingGenericProvisioningValueRow>> fetchExistingGenericProvisioningValueRows(
+      String tableName, String attrColumn, String objectColumn, Set<Long> objectInternalIds) {
+    Map<Long, List<ExistingGenericProvisioningValueRow>> result = new HashMap<Long, List<ExistingGenericProvisioningValueRow>>();
+    List<Long> objectInternalIdsList = new ArrayList<Long>(objectInternalIds);
+    int batchSize = 900;
+    for (int i = 0; i < objectInternalIdsList.size(); i += batchSize) {
+      List<Long> batch = objectInternalIdsList.subList(i, Math.min(i + batchSize, objectInternalIdsList.size()));
+      GcDbAccess gcDbAccess = new GcDbAccess().connectionName("grouper")
+          .sql("select internal_id, " + attrColumn + ", " + objectColumn + ", value_integer, value_dictionary_internal_id, last_updated "
+              + "from " + tableName + " where " + objectColumn + " in (" + GrouperClientUtils.appendQuestions(batch.size()) + ")");
+      for (Long objectInternalId : batch) {
+        gcDbAccess.addBindVar(objectInternalId);
+      }
+      this.addExistingGenericProvisioningValueRows(result, gcDbAccess.selectList(Object[].class));
+    }
+    return result;
+  }
+
+  /**
+   * add selected value rows (internal_id, attr internal_id, object internal_id, value_integer,
+   * value_dictionary_internal_id, last_updated) to a map of object internal_id to its value rows
+   */
+  private void addExistingGenericProvisioningValueRows(Map<Long, List<ExistingGenericProvisioningValueRow>> result,
+      List<Object[]> rows) {
     for (Object[] row : GrouperUtil.nonNull(rows)) {
       if (row == null || row[0] == null || row[1] == null || row[2] == null) {
         continue;
@@ -4299,7 +4600,6 @@ public class GrouperProvisioningLogic {
       }
       rowsForObject.add(existingRow);
     }
-    return result;
   }
 
   /**
@@ -5369,6 +5669,10 @@ public class GrouperProvisioningLogic {
 
           grouperProvisioningLogicIncremental.calculateGroupAction();
           
+          debugMap.put("state", "unlinkDeletedFromActiveTargets");
+          this.unlinkDeletedGroupsFromActiveTargets();
+          this.unlinkDeletedEntitiesFromActiveTargets();
+          
           // GRP-7436: groups / entities are matched; pull the ignoreIfMatchesValue ones before inserts
           debugMap.put("state", "removeIgnoredGroupsAndEntities");
           this.removeIgnoredGroupsAndEntities();
@@ -5471,6 +5775,10 @@ public class GrouperProvisioningLogic {
           {
             // index the memberships
             this.grouperProvisioner.retrieveGrouperProvisioningMatchingIdIndex().indexMatchingIdMemberships(null);
+
+            // again, since groups and entities were inserted, and retrieving memberships can link them
+            this.unlinkDeletedGroupsFromActiveTargets();
+            this.unlinkDeletedEntitiesFromActiveTargets();
 
 //            if (this.grouperProvisioner.retrieveGrouperProvisioningBehavior().isSelectGroups()) {
             this.grouperProvisioner.retrieveGrouperProvisioningSyncDao().processResultsSelectGroupsFull(this.grouperProvisioner.retrieveGrouperProvisioningData().getProvisioningGroupWrappers());
@@ -5827,6 +6135,42 @@ public class GrouperProvisioningLogic {
     
   }
 
+  public boolean errorHandlingIsError(GcGrouperSyncErrorCode gcGrouperSyncErrorCode) {
+    if (gcGrouperSyncErrorCode == null) {
+      return false;
+    }
+    switch(gcGrouperSyncErrorCode) {
+      case DNE:
+        return this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingTargetObjectDoesNotExistIsAnError();
+      case INV:
+        return this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingInvalidDataIsAnError();
+      case LEN:
+        return this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingLengthValidationIsAnError();
+      case MEM:
+        return false;
+      case REQ:
+        return this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingRequiredValidationIsAnError();
+      case MAT:
+        return this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingMatchingValidationIsAnError();
+      case SKP:
+        return this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingSkipIfTargetGroupExistsIsAnError();
+      case ERR:
+        return true;
+      default:
+        throw new RuntimeException("Not expecting error code! " + gcGrouperSyncErrorCode);
+    }
+  }
+
+  public Set<String> errorHandlingErrorCodes() {
+    Set<String> errorCodes = new HashSet<String>();
+    for (GcGrouperSyncErrorCode gcGrouperSyncErrorCode : GcGrouperSyncErrorCode.values()) {
+      if (this.errorHandlingIsError(gcGrouperSyncErrorCode)) {
+        errorCodes.add(gcGrouperSyncErrorCode.name());
+      }
+    }
+    return errorCodes;
+  }
+
   /**
    * 
    * @param objectTypeErrorCodeToCount
@@ -5844,48 +6188,8 @@ public class GrouperProvisioningLogic {
     }
     
     // is this an error?
-    boolean errorCodeIsError = true;
-    boolean errorCodeIsLoggable = true;
-    switch(gcGrouperSyncErrorCode) {
-      case DNE:
-        if (!this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingTargetObjectDoesNotExistIsAnError()) {
-          errorCodeIsError = false;
-        }
-        break;
-      case INV:
-        if (!this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingInvalidDataIsAnError()) {
-          errorCodeIsError = false;
-        }
-        break;
-      case LEN:
-        if (!this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingLengthValidationIsAnError()) {
-          errorCodeIsError = false;
-        }
-        break;
-      case MEM:
-        errorCodeIsError = false;
-        errorCodeIsLoggable = false;
-        break;
-      case REQ:
-        if (!this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingRequiredValidationIsAnError()) {
-          errorCodeIsError = false;
-        }
-        break;
-      case MAT:
-        if (!this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingMatchingValidationIsAnError()) {
-          errorCodeIsError = false;
-        }
-        break;
-      case SKP:
-        if (!this.grouperProvisioner.retrieveGrouperProvisioningConfiguration().isErrorHandlingSkipIfTargetGroupExistsIsAnError()) {
-          errorCodeIsError = false;
-        }
-        break;
-      case ERR:
-        break;
-      default:
-        throw new RuntimeException("Not expecting error code! " + gcGrouperSyncErrorCode);
-    }
+    boolean errorCodeIsError = this.errorHandlingIsError(gcGrouperSyncErrorCode);
+    boolean errorCodeIsLoggable = gcGrouperSyncErrorCode != GcGrouperSyncErrorCode.MEM;
     
     if (!errorCodeIsError) {
       return false;
@@ -6789,6 +7093,7 @@ public class GrouperProvisioningLogic {
     if (RUNTIME_EXCEPTION[0] != null) {
       throw RUNTIME_EXCEPTION[0];
     }
+    logMemory("AfterTargetData");
 
     // get all grouper data for the provisioner
     // and put in GrouperProvisioningDataSyncGrouper
@@ -6806,10 +7111,12 @@ public class GrouperProvisioningLogic {
     // point the membership pointers to groups and entities to what they should point to
     // and fix data problems (for instance race conditions as data was retrieved)
     this.grouperProvisioner.retrieveGrouperDao().fixGrouperProvisioningMembershipReferences();
+    logMemory("AfterGrouperMships");
     GrouperDaemonUtils.stopProcessingIfJobPaused();
 
     // add / update / delete sync objects based on grouper data
     this.grouperProvisioner.retrieveGrouperProvisioningSyncDao().fixSyncObjects();
+    logMemory("AfterFixSyncObjects");
     GrouperDaemonUtils.stopProcessingIfJobPaused();
 
     // incrementals need to consult sync objects to know what to delete
@@ -8753,11 +9060,6 @@ public class GrouperProvisioningLogic {
         
       }
       provisioningMembershipWrapper.setGcGrouperSyncMembership(gcGrouperSyncMembership);
-        
-      if (gcGrouperSyncMembership != null) {
-        this.getGrouperProvisioner().retrieveGrouperProvisioningDataIndex()
-        .getGrouperSyncGroupIdGrouperSyncMemberIdToProvisioningMembershipWrapper().put(new MultiKey(gcGrouperSyncMembership.getGrouperSyncGroupId(), gcGrouperSyncMembership.getGrouperSyncMemberId()), provisioningMembershipWrapper);
-      }
       
     }      
     if (provisioningMshipsInTargetNotGrouper > 0) {
@@ -9176,6 +9478,22 @@ public class GrouperProvisioningLogic {
       throw new RuntimeException("Not expecting DAO capabilities when selecting memberships!  Should be able to select memberships by group or entity!");
     }
 
+  }
+
+  /**
+   * GRP-7696: log the heap in use without a garbage collection (cheap, but includes garbage and memory of other jobs
+   * in the daemon), and if debugLog is on also the heap after a garbage collection
+   * @param logLabel e.g. AfterSyncMships
+   */
+  public void logMemory(String logLabel) {
+    Map<String, Object> debugMap = this.getGrouperProvisioner().getDebugMap();
+    Runtime runtime = Runtime.getRuntime();
+    debugMap.put("heapUsed" + logLabel + "Mb", (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024));
+    Object state = debugMap.get("state");
+    garbageCollectAndLogMemoryIfDebug(debugMap, logLabel);
+    if (state != null) {
+      debugMap.put("state", state);
+    }
   }
 
   private void garbageCollectAndLogMemoryIfDebug(Map<String, Object> debugMap, String logLabel) {

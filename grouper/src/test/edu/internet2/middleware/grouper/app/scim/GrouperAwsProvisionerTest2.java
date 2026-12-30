@@ -650,11 +650,20 @@ public class GrouperAwsProvisionerTest2 extends GrouperProvisioningBaseTest {
       .assignGroupAttributeCount(2)
     );
 
+    // re-linking after an update conflict is off by default; these tests cover the opt-in
+    new edu.internet2.middleware.grouper.cfg.dbConfig.GrouperDbConfig().configFileName("grouper-loader.properties")
+      .propertyName("provisioner.awsProvisioner.scim2UpdateConflictRelink").value("true").store();
+
     GrouperStartup.startup();
 
     if (startTomcat) {
       tomcatStart();
     }
+
+    // patchScimUser is called directly here (not from a provisioner run), so put the provisioner on
+    // the thread: the scim2UpdateConflictRelink opt-in is read from the current provisioner's config
+    edu.internet2.middleware.grouper.app.provisioning.GrouperProvisioner.assignCurrentGrouperProvisioner(
+        edu.internet2.middleware.grouper.app.provisioning.GrouperProvisioner.retrieveProvisioner("awsProvisioner"));
 
     try {
 
@@ -686,11 +695,13 @@ public class GrouperAwsProvisionerTest2 extends GrouperProvisioningBaseTest {
 
       // ----- scenario 1: renaming A's userName into B's value collides -> stash, do not throw -----
 
-      // patch targets A (by id) and renames userName to B's value; externalId left unset so recovery
-      // falls back to the userName lookup to find B
+      // patch targets A (by id) and renames userName to B's value.  The patch carries B's externalId
+      // (a true duplicate): recovery only trusts an exact externalId match, never the userName alone
+      // (see GrouperScim2ConflictAnchorTest for the refused cases)
       GrouperScim2User patchAintoB = new GrouperScim2User();
       patchAintoB.setId(idA);
       patchAintoB.setUserName("kimberley_serpico");
+      patchAintoB.setExternalId("ext-kimberley");
 
       Map<String, edu.internet2.middleware.grouper.app.provisioning.ProvisioningObjectChangeAction> fieldsToUpdate =
           new HashMap<String, edu.internet2.middleware.grouper.app.provisioning.ProvisioningObjectChangeAction>();
@@ -728,6 +739,7 @@ public class GrouperAwsProvisionerTest2 extends GrouperProvisioningBaseTest {
       assertEquals("kserpico_new", reloadedA2.getUserName());
 
     } finally {
+      edu.internet2.middleware.grouper.app.provisioning.GrouperProvisioner.removeCurrentGrouperProvisioner();
 //      tomcatStop();
     }
 
@@ -758,6 +770,16 @@ public class GrouperAwsProvisionerTest2 extends GrouperProvisioningBaseTest {
    */
   public void testAWS2IncrementalUpdateConflictRelinksAndDisablesOrphan() {
     assertUpdateConflictRelinkAndDispose(true, true);
+  }
+
+  /**
+   * store one awsProvisioner setting in the grouper-loader database config
+   * @param suffix part after provisioner.awsProvisioner.
+   * @param value
+   */
+  private static void storeAwsProvisionerConfig(String suffix, String value) {
+    new edu.internet2.middleware.grouper.cfg.dbConfig.GrouperDbConfig().configFileName("grouper-loader.properties")
+      .propertyName("provisioner.awsProvisioner." + suffix).value(value).store();
   }
 
   /**
@@ -794,6 +816,21 @@ public class GrouperAwsProvisionerTest2 extends GrouperProvisioningBaseTest {
       configInput.addExtraConfig("selectEntities", "true");
     }
     ScimProvisionerTestUtils.configureScimProvisioner(configInput);
+
+    // re-linking after an update conflict is off by default; these tests cover the opt-in
+    new edu.internet2.middleware.grouper.cfg.dbConfig.GrouperDbConfig().configFileName("grouper-loader.properties")
+      .propertyName("provisioner.awsProvisioner.scim2UpdateConflictRelink").value("true").store();
+
+    // update conflict recovery only trusts an exact externalId match (never the userName alone), so
+    // the provisioner must send externalId: map it from the subject id as a sixth entity attribute
+    storeAwsProvisionerConfig("numberOfEntityAttributes", "6");
+    storeAwsProvisionerConfig("targetEntityAttribute.5.name", "externalId");
+    storeAwsProvisionerConfig("targetEntityAttribute.5.translateExpressionType", "grouperProvisioningEntityField");
+    storeAwsProvisionerConfig("targetEntityAttribute.5.translateFromGrouperProvisioningEntityField", "subjectId");
+
+    // this AWS tenant is written only by Grouper, so matching may move the entity to the account that
+    // holds its new userName (off by default: the relink guard refuses and records an object error)
+    storeAwsProvisionerConfig("trustTargetToRelinkEntities", "true");
 
     GrouperStartup.startup();
 
@@ -848,12 +885,18 @@ public class GrouperAwsProvisionerTest2 extends GrouperProvisioningBaseTest {
       // 1) corrupt the target so A's userName no longer matches what the entity wants, forcing the
       //    next sync to PATCH-rename A back to the subject id
       accountA.setUserName(subjectId0 + "_stale");
+      // A's externalId drifts too, so A is not the account carrying the expected externalId (the
+      // entity's externalId is the subject id); only then is B provably the same identity
+      accountA.setExternalId(subjectId0 + "_stale");
       HibernateSession.byObjectStatic().saveOrUpdate(accountA);
 
       // 2) pre-seed a DIFFERENT account B that already holds the subject id (the desired userName), so
       //    the rename collides.  A now has a stale userName, so this create does not itself collide.
       GrouperScim2User userB = new GrouperScim2User();
       userB.setUserName(subjectId0);
+      // B carries the expected externalId (a true duplicate of the entity), which conflict
+      // recovery requires before it re-links; a userName-only match is refused
+      userB.setExternalId(subjectId0);
       userB.setDisplayName("pre-existing dup");
       GrouperScim2User createdB = GrouperScim2ApiCommands.createScimUser("awsConfigId", userB, null, new ScimSettings());
       String idB = createdB.getId();

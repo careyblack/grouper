@@ -193,7 +193,8 @@ public class GrouperLoaderJexlScriptIncremental extends EsbListenerBase{
           dataFieldInternalIdsChanged.add(dataFieldInternalId);
           
         }
-        if (esbEventType == EsbEventType.DATA_ROW_ASSIGN_ADD || esbEventType == EsbEventType.DATA_ROW_ASSIGN_DELETE) {
+        if (esbEventType == EsbEventType.DATA_ROW_ASSIGN_ADD || esbEventType == EsbEventType.DATA_ROW_ASSIGN_DELETE
+            || esbEventType == EsbEventType.DATA_ROWFIELD_ASSIGN_ADD || esbEventType == EsbEventType.DATA_ROWFIELD_ASSIGN_DELETE) {
 
           Long dataRowInternalId = GrouperUtil.longValue(esbEvent.getDataRowInternalId(), -1);
           
@@ -418,7 +419,8 @@ public class GrouperLoaderJexlScriptIncremental extends EsbListenerBase{
 
 
         }
-        if (esbEventType == EsbEventType.DATA_ROW_ASSIGN_ADD || esbEventType == EsbEventType.DATA_ROW_ASSIGN_DELETE) {
+        if (esbEventType == EsbEventType.DATA_ROW_ASSIGN_ADD || esbEventType == EsbEventType.DATA_ROW_ASSIGN_DELETE
+            || esbEventType == EsbEventType.DATA_ROWFIELD_ASSIGN_ADD || esbEventType == EsbEventType.DATA_ROWFIELD_ASSIGN_DELETE) {
 
           Long dataRowInternalId = GrouperUtil.longValue(esbEvent.getDataRowInternalId(), -1);
           
@@ -736,6 +738,9 @@ public class GrouperLoaderJexlScriptIncremental extends EsbListenerBase{
     String script = attributeAssign.getAttributeValueDelegate().retrieveValueString(GrouperAbac.jexlScriptStemName() + ":" + GrouperAbac.GROUPER_JEXL_SCRIPT_JEXL_SCRIPT);
     GrouperJexlScriptAnalysis analyzeJexlScript = GrouperLoaderJexlScriptFullSync.analyzeJexlScript(grouperDataEngine, script);
 
+    if (GrouperLoaderJexlScriptFullSync.errorIfDataFieldNotInRow(debugMap, analyzeJexlScript, theGroup == null ? attributeAssign.getOwnerGroupId() : theGroup.getName())) {
+      return;
+    }
     
     String perGroupSourceIds = attributeAssign.getAttributeValueDelegate().retrieveValueString(GrouperAbac.jexlScriptStemName() + ":" + GrouperAbac.GROUPER_JEXL_SCRIPT_SUBJECT_SOURCE_IDS);
     Set<String> effectiveSourceIds = GrouperAbac.effectiveSubjectSourceIds(perGroupSourceIds);

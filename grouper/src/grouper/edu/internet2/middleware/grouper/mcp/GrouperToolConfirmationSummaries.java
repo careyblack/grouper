@@ -4,14 +4,25 @@
  */
 package edu.internet2.middleware.grouper.mcp;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
 
 import com.fasterxml.jackson.databind.JsonNode;
+
+import edu.internet2.middleware.grouper.Group;
+import edu.internet2.middleware.grouper.GroupFinder;
+import edu.internet2.middleware.grouper.GrouperSession;
+import edu.internet2.middleware.grouper.abac.GrouperAbacScriptedGroup;
+import edu.internet2.middleware.grouper.privs.PrivilegeHelper;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefAction;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefDelete;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefNameDelete;
 
 /**
  * what a user is shown before a write tool runs.  built by code from the arguments, never by the
@@ -23,6 +34,10 @@ import com.fasterxml.jackson.databind.JsonNode;
  * the headline, so nothing that affects the call is left out, including arguments a tool gains
  * after this was written.  an institutional tool's inputs, which can be many, follow on lines of
  * their own, one per input.</p>
+ *
+ * <p>a scripted group's summary also shows the script it replaces and how many members stay, read
+ * from the group in the caller's session, and only when the caller may edit the group's script.
+ * with no session it is left out.</p>
  */
 public class GrouperToolConfirmationSummaries {
 
@@ -96,6 +111,172 @@ public class GrouperToolConfirmationSummaries {
   }
 
   /**
+   * @param arguments attribute_def_save arguments
+   * @return the summary
+   */
+  public static String attributeDefSave(JsonNode arguments) {
+
+    String action = argumentText(arguments, "action");
+    String attributeDef = quote(argumentText(arguments, "attributeDefName"));
+
+    String headline = null;
+    if (Strings.CS.equals("createAttributeDef", action)) {
+      headline = "Create attribute definition " + attributeDef;
+    } else if (Strings.CS.equals("createOrUpdateAttributeDef", action)) {
+      headline = "Create or update attribute definition " + attributeDef;
+    } else if (Strings.CS.equals("updateAttributeDefPart", action)) {
+      headline = "Update attribute definition " + attributeDef;
+    } else {
+      headline = "Change attribute definition " + attributeDef + " with action " + quote(action);
+    }
+
+    return withOtherArguments(headline, arguments, "action", "attributeDefName");
+  }
+
+  /**
+   * @param arguments attribute_def_action arguments, not get
+   * @return the summary
+   */
+  public static String attributeDefAction(JsonNode arguments) {
+    String action = argumentText(arguments, "action");
+    String attributeDef = quote(argumentText(arguments, "attributeDefName"));
+    String actionName = quote(argumentText(arguments, "actionName"));
+    String impliedActionName = quote(argumentText(arguments, "impliedActionName"));
+
+    String headline = null;
+    if (Strings.CS.equals("addAction", action)) {
+      headline = "Add action " + actionName + " to attribute definition " + attributeDef;
+    } else if (Strings.CS.equals("removeAction", action)) {
+      headline = "Remove action " + actionName + " from attribute definition " + attributeDef
+          + (argumentBoolean(arguments, GrouperMcpAttributeDefAction.ALSO_DELETE_ARGUMENT)
+              ? ", deleting the assignments which use it" : ", only if no assignment uses it");
+    } else if (Strings.CS.equals("addImplication", action)) {
+      headline = "On attribute definition " + attributeDef + ", make action " + actionName
+          + " imply action " + impliedActionName;
+    } else if (Strings.CS.equals("removeImplication", action)) {
+      headline = "On attribute definition " + attributeDef + ", stop action " + actionName
+          + " implying action " + impliedActionName;
+    } else {
+      headline = "Change the actions of attribute definition " + attributeDef + " with action " + quote(action);
+    }
+    return withOtherArguments(headline, arguments, "action", "attributeDefName", "actionName",
+        "impliedActionName", GrouperMcpAttributeDefAction.ALSO_DELETE_ARGUMENT);
+  }
+
+  /**
+   * @param arguments attribute_def_scope arguments, not get
+   * @return the summary
+   */
+  public static String attributeDefScope(JsonNode arguments) {
+    String action = argumentText(arguments, "action");
+    String attributeDef = quote(argumentText(arguments, "attributeDefName"));
+    String scope = StringUtils.isBlank(argumentText(arguments, "scopeId"))
+        ? quote(argumentText(arguments, "scopeType")) + " " + quote(argumentText(arguments, "value"))
+        : "with id " + quote(argumentText(arguments, "scopeId"));
+
+    String headline = null;
+    if (Strings.CS.equals("addScope", action)) {
+      headline = "Add scope " + scope + " to attribute definition " + attributeDef
+          + ", which limits where its attributes can be assigned";
+    } else if (Strings.CS.equals("removeScope", action)) {
+      headline = "Remove scope " + scope + " from attribute definition " + attributeDef;
+    } else {
+      headline = "Change the scopes of attribute definition " + attributeDef + " with action " + quote(action);
+    }
+    return withOtherArguments(headline, arguments, "action", "attributeDefName", "scopeType", "value", "scopeId");
+  }
+
+  /**
+   * @param arguments attribute_def_name_implication arguments, not get
+   * @return the summary
+   */
+  public static String attributeDefNameImplication(JsonNode arguments) {
+    String action = argumentText(arguments, "action");
+    String name = quote(argumentText(arguments, "attributeDefNameName"));
+    String impliedName = quote(argumentText(arguments, "impliedAttributeDefNameName"));
+
+    String headline = null;
+    if (Strings.CS.equals("addImplication", action)) {
+      headline = "Make attribute name " + name + " imply " + impliedName
+          + ", so whoever is assigned the first also has the second";
+    } else if (Strings.CS.equals("removeImplication", action)) {
+      headline = "Stop attribute name " + name + " implying " + impliedName;
+    } else {
+      headline = "Change what attribute name " + name + " implies with action " + quote(action);
+    }
+    return withOtherArguments(headline, arguments, "action", "attributeDefNameName", "impliedAttributeDefNameName");
+  }
+
+  /**
+   * @param arguments attribute_def_delete arguments
+   * @return the summary
+   */
+  public static String attributeDefDelete(JsonNode arguments) {
+    String attributeDefName = argumentText(arguments, "attributeDefName");
+    String headline = attributeDelete("attribute definition", attributeDefName,
+        argumentBoolean(arguments, GrouperMcpAttributeDefDelete.ALSO_DELETE_ARGUMENT),
+        "its attribute names and their assignments",
+        GrouperMcpAttributeDefDelete.alsoDeletedForConfirmation(attributeDefName));
+    return withOtherArguments(headline, arguments, "attributeDefName",
+        GrouperMcpAttributeDefDelete.ALSO_DELETE_ARGUMENT);
+  }
+
+  /**
+   * @param arguments attribute_def_name_delete arguments
+   * @return the summary
+   */
+  public static String attributeDefNameDelete(JsonNode arguments) {
+    String attributeDefNameName = argumentText(arguments, "attributeDefNameName");
+    String headline = attributeDelete("attribute name", attributeDefNameName,
+        argumentBoolean(arguments, GrouperMcpAttributeDefNameDelete.ALSO_DELETE_ARGUMENT),
+        "its assignments",
+        GrouperMcpAttributeDefNameDelete.alsoDeletedForConfirmation(attributeDefNameName));
+    return withOtherArguments(headline, arguments, "attributeDefNameName",
+        GrouperMcpAttributeDefNameDelete.ALSO_DELETE_ARGUMENT);
+  }
+
+  /**
+   * @param what "attribute definition" or "attribute name"
+   * @param name its name from the arguments
+   * @param alsoDelete whether the call may delete what depends on it
+   * @param dependents what depends on it, in words
+   * @param alsoDeleted what would go with it now, or null if not known to this caller
+   * @return the headline
+   */
+  private static String attributeDelete(String what, String name, boolean alsoDelete,
+      String dependents, String alsoDeleted) {
+    StringBuilder headline = new StringBuilder("Permanently delete " + what + " " + quote(name));
+    headline.append(alsoDelete ? ", together with " + dependents : ", only if nothing depends on it");
+    if (alsoDeleted != null) {
+      headline.append(" (now: ").append(alsoDeleted).append(")");
+    }
+    return headline.toString();
+  }
+
+  /**
+   * @param arguments attribute_def_name_save arguments
+   * @return the summary
+   */
+  public static String attributeDefNameSave(JsonNode arguments) {
+
+    String action = argumentText(arguments, "action");
+    String attributeDefName = quote(argumentText(arguments, "attributeDefNameName"));
+
+    String headline = null;
+    if (Strings.CS.equals("createAttributeDefName", action)) {
+      headline = "Create attribute name " + attributeDefName;
+    } else if (Strings.CS.equals("createOrUpdateAttributeDefName", action)) {
+      headline = "Create or update attribute name " + attributeDefName;
+    } else if (Strings.CS.equals("updateAttributeDefNamePart", action)) {
+      headline = "Update attribute name " + attributeDefName;
+    } else {
+      headline = "Change attribute name " + attributeDefName + " with action " + quote(action);
+    }
+
+    return withOtherArguments(headline, arguments, "action", "attributeDefNameName");
+  }
+
+  /**
    * @param arguments privilege_assign arguments
    * @return the summary
    */
@@ -103,26 +284,33 @@ public class GrouperToolConfirmationSummaries {
 
     String groupName = argumentText(arguments, "groupName");
     String stemName = argumentText(arguments, "stemName");
+    String attributeDefName = argumentText(arguments, "attributeDefName");
 
-    String on = null;
-    if (!StringUtils.isBlank(groupName) && !StringUtils.isBlank(stemName)) {
-      on = "group " + quote(groupName) + " and folder " + quote(stemName);
-    } else if (!StringUtils.isBlank(stemName)) {
-      on = "folder " + quote(stemName);
-    } else {
-      on = "group " + quote(groupName);
+    // every target given is named, so a call naming more than one (which the tool refuses) cannot
+    // read as if it were about only one of them
+    List<String> targets = new ArrayList<String>();
+    if (!StringUtils.isBlank(groupName)) {
+      targets.add("group " + quote(groupName));
     }
+    if (!StringUtils.isBlank(stemName)) {
+      targets.add("folder " + quote(stemName));
+    }
+    if (!StringUtils.isBlank(attributeDefName)) {
+      targets.add("attribute definition " + quote(attributeDefName));
+    }
+    String on = targets.size() == 0 ? "group " + quote(groupName) : StringUtils.join(targets, " and ");
 
     String subject = subject(argumentText(arguments, "subjectIdOrIdentifier"),
         argumentText(arguments, "sourceId"), argumentText(arguments, "subjectIdType"));
 
-    // access for a group privilege, naming for a folder one.  part of the headline rather than an
-    // extra, since it is an ordinary argument of the tool.  the two real values are shown as words;
-    // anything else the model wrote, even blank, is quoted, so it is neither hidden nor able to read
-    // as part of the sentence
+    // access for a group privilege, naming for a folder one, attrDef for an attribute definition
+    // one.  part of the headline rather than an extra, since it is an ordinary argument of the tool.
+    // the real values are shown as words; anything else the model wrote, even blank, is quoted, so
+    // it is neither hidden nor able to read as part of the sentence
     String privilegeType = argumentText(arguments, "privilegeType");
     String privilegeTypeText = "";
-    if (StringUtils.equals("access", privilegeType) || StringUtils.equals("naming", privilegeType)) {
+    if (Strings.CS.equals("access", privilegeType) || Strings.CS.equals("naming", privilegeType)
+        || Strings.CS.equals("attrDef", privilegeType)) {
       privilegeTypeText = " " + privilegeType;
     } else if (privilegeType != null) {
       privilegeTypeText = " " + quote(privilegeType);
@@ -137,8 +325,8 @@ public class GrouperToolConfirmationSummaries {
       headline = "Revoke the " + privilege + " on " + on + " from " + subject;
     }
 
-    return withOtherArguments(headline, arguments, "groupName", "stemName", "subjectIdOrIdentifier",
-        "sourceId", "subjectIdType", "privilegeName", "privilegeType", "allowed");
+    return withOtherArguments(headline, arguments, "groupName", "stemName", "attributeDefName",
+        "subjectIdOrIdentifier", "sourceId", "subjectIdType", "privilegeName", "privilegeType", "allowed");
   }
 
   /**
@@ -182,6 +370,25 @@ public class GrouperToolConfirmationSummaries {
       headline = "Add a provisioner to group " + group;
     } else if (StringUtils.equals("removeProvisioner", action)) {
       headline = "Remove a provisioner from group " + group;
+    } else if (Strings.CS.equals("setJexlScript", action)) {
+      return GrouperToolConfirmation.joinLines(groupSaveSetJexlScriptLines(arguments));
+    } else if (Strings.CS.equals("removeJexlScript", action)) {
+      // whether it is a scripted group and how many members stay, if the user may see the group's
+      // script settings
+      Group scriptedGroup = groupWhoseScriptCanBeEdited(argumentText(arguments, "groupName"));
+      group = scriptedGroupName(arguments, scriptedGroup);
+      // by the marker, as the tool decides, not by whether there is a script
+      if (scriptedGroup == null) {
+        // not known whether it is one, since the user may not see the group's script settings
+        headline = "Update group " + group + " to be a regular group, if it is a scripted group.  Its "
+            + "current members stay as direct members";
+      } else if (!GrouperAbacScriptedGroup.internal_isScriptedGroup(scriptedGroup)) {
+        headline = "Group " + group + " is not a scripted group, so nothing changes";
+      } else {
+        headline = "Update scripted group " + group + " to be a regular group.  Its "
+            + GrouperAbacScriptedGroup.internal_retrieveImmediateMemberCount(scriptedGroup)
+            + " current members stay as direct members";
+      }
     } else {
       headline = "Change group " + group + " with action " + quote(action);
     }
@@ -190,13 +397,116 @@ public class GrouperToolConfirmationSummaries {
   }
 
   /**
+   * group_save's confirmation: the summary, which for setJexlScript is made of lines, so the
+   * approval screen can show its scripts in code blocks
+   * @param arguments group_save arguments
+   * @return the confirmation
+   */
+  public static GrouperToolConfirmation groupSaveConfirmation(JsonNode arguments) {
+    if (Strings.CS.equals("setJexlScript", argumentText(arguments, "action"))) {
+      return new GrouperToolConfirmation(groupSaveSetJexlScriptLines(arguments));
+    }
+    return new GrouperToolConfirmation(groupSave(arguments));
+  }
+
+  /**
+   * the script is what decides the members, so it gets a line of its own, and a change shows the
+   * script being replaced as well, since a small edit can add or remove many people.  the summary
+   * is these lines joined with new lines, and the screen shows the scripts in code blocks
+   * @param arguments group_save arguments with action setJexlScript
+   * @return the lines
+   */
+  private static List<GrouperToolConfirmation.Line> groupSaveSetJexlScriptLines(JsonNode arguments) {
+
+    // the tool reads a JSON null script as not given, and refuses the call
+    JsonNode scriptNode = arguments == null ? null : arguments.get("script");
+    GrouperToolConfirmation.Line script = scriptLine(scriptNode == null || scriptNode.isNull() ? null : scriptNode.asText());
+
+    // only for a user who may edit the script, the same check the tool makes, so this shows nobody
+    // a script they could not see in the UI
+    Group scriptedGroup = groupWhoseScriptCanBeEdited(argumentText(arguments, "groupName"));
+    String currentScript = scriptedGroup == null ? null : GrouperAbacScriptedGroup.internal_retrieveScript(scriptedGroup);
+    String group = scriptedGroupName(arguments, scriptedGroup);
+
+    List<GrouperToolConfirmation.Line> lines = new ArrayList<GrouperToolConfirmation.Line>();
+
+    // whether it is a scripted group is decided by the marker, as removeJexlScript decides it, so a
+    // group with the marker but no script is not told it is being made one
+    if (scriptedGroup == null) {
+      lines.add(new GrouperToolConfirmation.Line("Update the script of group " + group + " to:", false));
+    } else if (!GrouperAbacScriptedGroup.internal_isScriptedGroup(scriptedGroup)) {
+      lines.add(new GrouperToolConfirmation.Line("Update group " + group + " to be a scripted group, with script:", false));
+    } else if (currentScript == null) {
+      lines.add(new GrouperToolConfirmation.Line("Update the script of scripted group " + group + " to:", false));
+    } else {
+      lines.add(new GrouperToolConfirmation.Line("Update the script of scripted group " + group + " from:", false));
+      lines.add(scriptLine(currentScript));
+      lines.add(new GrouperToolConfirmation.Line("to:", false));
+    }
+    lines.add(script);
+
+    // the tool refuses a composite and a group with another loader, so the approval does not promise
+    // member changes which will not happen.  said only to a user who may edit the script, as above
+    String outcome = null;
+    String otherLoaderType = scriptedGroup == null ? null : GrouperAbacScriptedGroup.internal_retrieveOtherLoaderType(scriptedGroup);
+    if (otherLoaderType != null) {
+      outcome = "This will be refused: the group has a " + otherLoaderType;
+    } else if (scriptedGroup != null && scriptedGroup.isHasComposite()) {
+      outcome = "This will be refused: the group is a composite";
+    } else {
+      outcome = "Within about a minute, people the script selects are added, and direct members it "
+          + "doesn't select are removed";
+    }
+    lines.add(new GrouperToolConfirmation.Line(
+        withOtherArguments(outcome, arguments, "action", "groupName", "script"), false));
+
+    return lines;
+  }
+
+  /**
+   * the finder also matches a name the group used to have, and the tool acts on the group it finds,
+   * so the user is shown the name it has now
+   * @param arguments group_save arguments
+   * @param scriptedGroup the group found, or null
+   * @return the group's name, quoted, with the name given if that is different
+   */
+  private static String scriptedGroupName(JsonNode arguments, Group scriptedGroup) {
+    String groupName = argumentText(arguments, "groupName");
+    if (scriptedGroup == null || Strings.CS.equals(scriptedGroup.getName(), groupName)) {
+      return quote(groupName);
+    }
+    return quote(scriptedGroup.getName()) + " (given as " + quote(groupName) + ")";
+  }
+
+  /**
+   * @param groupName a group name from the arguments
+   * @return the group, if there is a session to look it up in and its user may edit its script,
+   * otherwise null
+   */
+  private static Group groupWhoseScriptCanBeEdited(String groupName) {
+    GrouperSession grouperSession = GrouperSession.staticGrouperSession(false);
+    if (grouperSession == null || StringUtils.isBlank(groupName)) {
+      return null;
+    }
+    Group group = GroupFinder.findByName(grouperSession, groupName, false);
+    if (group == null || !PrivilegeHelper.canEditAbacLoader(grouperSession.getSubject(), group)) {
+      return null;
+    }
+    return group;
+  }
+
+  /**
    * @param arguments attribute_assignment_save arguments
    * @return the summary
    */
   public static String attributeAssignmentSave(JsonNode arguments) {
     // which owner applies depends on attributeAssignType, so the owners are listed as given rather
-    // than one being picked here
-    String headline = "Change attribute assignments: " + quote(argumentText(arguments, "attributeAssignOperation"))
+    // than one being picked here.  left out, the tool picks the operation the way it says here
+    String operation = argumentText(arguments, "attributeAssignOperation");
+    String operationText = StringUtils.isBlank(operation)
+        ? "assign_attr (the default, or add_attr if the attribute can be assigned more than once)"
+        : quote(operation);
+    String headline = "Change attribute assignments: " + operationText
         + " attribute " + quote(argumentText(arguments, "attributeDefNameName"));
     return withOtherArguments(headline, arguments, "attributeAssignOperation", "attributeDefNameName");
   }
@@ -415,6 +725,44 @@ public class GrouperToolConfirmationSummaries {
       return "(not given)";
     }
     return "'" + escape(value, true) + "'";
+  }
+
+  /**
+   * a JEXL script as a line of the summary.  in the summary it is between backticks rather than
+   * single quotes: scripts are full of single quotes around group names, which quote() would show as
+   * \' everywhere.  a script almost never has a backtick, so the backtick and the backslash are
+   * escaped, which still keeps the model from closing the script early.
+   *
+   * <p>each \r and each \n is shown as a space, because that is how Grouper runs the script:
+   * GrouperLoaderJexlScriptFullSync.analyzeJexlScript replaces each of them with a space before
+   * parsing, so a // comment runs to the end of the whole script, not the end of its line.  showing
+   * the script's lines would make code after a comment look live when it is not.  if analyzeJexlScript
+   * ever keeps line breaks, show them here too.  every other control or invisible character, other
+   * line separators included, is shown the way escape shows it</p>
+   * @param script the script, may be null
+   * @return a code line with the script escaped, or a line saying it was not given
+   */
+  private static GrouperToolConfirmation.Line scriptLine(String script) {
+    if (script == null) {
+      return new GrouperToolConfirmation.Line("(not given)", false);
+    }
+    StringBuilder result = new StringBuilder(script.length());
+    int i = 0;
+    while (i < script.length()) {
+      int codePoint = script.codePointAt(i);
+      int charCount = Character.charCount(codePoint);
+      if (codePoint == '`' || codePoint == '\\') {
+        result.append('\\').append((char)codePoint);
+      } else if (codePoint == '\n' || codePoint == '\r') {
+        // each one a space, exactly as analyzeJexlScript does, so \r\n is two
+        result.append(' ');
+      } else {
+        // escape() leaves quotes alone when told to, and shows the rest as it always does
+        result.append(escape(script.substring(i, i + charCount), false));
+      }
+      i += charCount;
+    }
+    return new GrouperToolConfirmation.Line(result.toString(), true);
   }
 
   /**

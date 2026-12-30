@@ -21,12 +21,72 @@ and the release-notes-table contract.
 
 Work a new release newest-first: the new row goes ABOVE the current top row.
 
+## Rule: no step is skipped without the user's yes
+
+Every numbered step below runs on every release, in order. A step may be skipped
+only when the user says yes to skipping it, in this conversation, for this release.
+"It probably does not apply", "nothing changed", "it is only a patch release" and
+"we are short on time" are reasons to ASK, never reasons to skip. A step that turns
+out to have nothing to do still counts as done: say what was checked and that it
+found nothing.
+
+Why: on 7.10.0 step 3a (the jar vulnerability scan) was silently skipped, and the
+release shipped with a known HIGH CVE in a dependency (proton-j 0.33.10,
+CVE-2026-66274) that the scan would have caught before the tag.
+
+Keep this checklist in the task list for the whole release. Mark each line done,
+or skipped with the user's yes:
+
+- [ ] 3a. Third-party jar vulnerability scan AND the jar bumps it calls for (FIRST, before any tests, see 3a)
+- [ ] 3. Container prep (Dockerfile, Tomcat, OS, Java) -- also before any tests
+- [ ] 0-pre. Review open GitHub PRs
+- [ ] 0-review. Review every commit since the last release
+- [ ] 0. Jira and wiki edits before the mirror (including the `v<version>+` doc version markers)
+- [ ] 4. DDL / upgrade tasks (including each new task's text key and versionIntroduced)
+- [ ] 5. Resolve the GRP issues that shipped
+- [ ] 6. Create the version and tag fixVersion
+- [ ] 1. Refresh the grouper-docs mirrors (after all Jira and wiki edits)
+- [ ] --- PRE-TAG GATE (see below) ---
+- [ ] 2. Push everything, then tag
+- [ ] 2a. Build the jars (dry run, publish, release in the Central Portal)
+- [ ] 2b. Build the container image
+- [ ] 7. Smoke-test the published image
+- [ ] 8. Release-notes row (sha256 after the image publishes)
+- [ ] 9. Verify
+- [ ] 10. Demo server and Slack announcement
+
+**Pre-tag gate.** Before giving the user the tag commands in step 2, show them the
+checklist above with every pre-tag line marked done (with a one-line result) or
+skipped (with when they said yes). If any pre-tag line is neither, stop and do it
+or ask. Never give the tag commands with an open pre-tag line. The steps are
+numbered in the order they were written, not the order they run; the checklist
+order is the one to follow.
+
+## Rule: jar bumps first, before any tests run
+
+Do the jar vulnerability scan (3a) and commit every bump it calls for, plus any
+Tomcat / OS / Java bump (3), BEFORE any test runs for this release. That covers
+every kind of test: the throwaway `Trash*` suites from a backport (cherry-pick
+skill step 9), named unit suites, the javac compile check, and the smoke test
+(7). Tests are only evidence for the jars they ran against. A bump made after
+testing ships a jar set nobody tested, and the suites have to be run again.
+
+So when a release starts (or the release follows a backport), the first thing
+is: scan, bump, commit the bumps. Only then hand the user test suites to run.
+If tests were already run before the bumps, say so and have the affected suites
+run again after the bumps.
+
+Why: on 4.27.0 the backport's Trash suites were written and run in Eclipse
+first, then the scan found five jars to bump (org.json, jose4j, guava,
+nimbus-jose-jwt, protobuf-java, GRP-7626 to GRP-7630), so the tested build was
+not the build that shipped.
+
 ## Inputs to collect first
 
 - New version, e.g. `7.3.2` (Grouper API version == container tag).
 - Container base versions for the `Versions` cell: OS (e.g. Rocky 9.8), Tomcat
   (e.g. 9.0.120), Java Corretto (e.g. 17.0.19.10.1).
-- The built image `sha256:` digest (from the container build/push pipeline).
+- The built image `sha256:` digest (from the container workflow, step 2b).
   Not needed up front -- the row goes in with it blank (step 0).
 - Release date (YYYY/MM/DD).
 - Status for the new row: always `RELEASED` (see Status values). Promotion to
@@ -70,8 +130,10 @@ Review each issue's combined diff on four dimensions:
   the risky part. Note what is untested; do not write tests unasked.
 - **Documentation:** new config keys exist in the `*.base.properties` with a
   blank value and the default in the `# {...}` comment, matching the code default;
-  new features have a wiki page or an update to an existing one; externalized text
-  for new UI strings; upgrade instructions when operators must act.
+  new features have a wiki page or an update to an existing one, and that page
+  says the version it shipped in (`v7.10.0+`, see "Version markers on the docs"
+  in step 0); externalized text for new UI strings; upgrade instructions when
+  operators must act.
 
 Large issues (thousands of lines, e.g. a new feature) get their own reviewer;
 small ones can share one. Use parallel subagents, each returning findings with
@@ -92,7 +154,8 @@ Confluence work that does not need the built image FIRST, then mirror, then tag:
 2. Resolve the shipped GRP issues and set their fixVersion (steps 5, 6).
 3. Feature/config doc pages the shipped changes affect (e.g. a config reference
    page, a feature page, a security-issue page). Ask the user which pages; grep
-   the wikiMirror for the config keys and features the commits touch.
+   the wikiMirror for the config keys and features the commits touch. Then run
+   the version-marker check below on every shipped issue.
 4. **v7 Upgrade instructions from v7** rows for anything operators must do or be
    aware of (this sets the `Upgrade instructions` count in the row). New rows go
    on top. Every cell's `data-highlight-colour` follows the row's Importance:
@@ -108,6 +171,38 @@ Confluence work that does not need the built image FIRST, then mirror, then tag:
 
 After the image publishes, the only wiki edit left is pasting the digest into the
 row. That one edit is not mirrored until the next release, which is fine.
+
+### Version markers on the docs for each shipped commit
+
+Every shipped change that has documentation must say which version it first
+shipped in, written `v<version>+` (e.g. `v7.10.0+`). Do this for each GRP issue in
+the release range (the same set as step 6's commits-vs-tagged check):
+
+1. **Find its documentation.** Grep the wikiMirror (`grouper-misc/grouper-docs/
+   wikiMirror`) for the GRP key, the config keys the commit adds or changes, and
+   the feature's name (screen, provisioner, daemon, WS operation, GSH method).
+   Also check the issue's own Jira links and comments for a wiki page. The mirror
+   is from the last release, so a page written during this release may only be on
+   the live wiki: search Confluence too (CQL `text ~ "GRP-####"`) via
+   grouper-wiki-edit. Developer-only and build-only changes usually have no doc;
+   say so and move on.
+2. **Check the marker.** The page (or the section / config table row for that
+   feature, when one page covers several versions) must carry the version this
+   release ships it in. It is WRONG when it is missing, names a different version
+   (e.g. `v7.9.0+` written when the change was expected earlier, or a placeholder
+   like `v7.x+` / `TBD` / `next release`), or lacks the `+`. A change backported
+   to several lines lists each line's first release, oldest first:
+   `v6.6.0+, v7.10.0+`. Leave a marker alone when it is for an EARLIER part of the
+   feature that already shipped; add the new version next to the part this
+   release changed.
+3. **Fix it.** Put the marker next to the feature's heading, its config key row,
+   or its first mention (follow how that page already marks versions, if it
+   does). Show the user the list (page, current text, new text) once for the
+   whole release, then make the edits via grouper-wiki-edit (REST, never MCP).
+   Do all of them before the mirror refresh (step 1), so the mirror carries them.
+4. Report the result per issue: page and fixed, already correct, or no doc. An
+   issue whose feature has no doc page at all is a 0-review Documentation finding,
+   not something to write silently.
 
 ## 1. Refresh the grouper-docs mirrors FIRST
 
@@ -168,6 +263,10 @@ post-tag commit this ordering exists to avoid.
 
 ## 2. Push everything, THEN tag
 
+**Gate first:** do not give the tag commands until the pre-tag gate in "Rule: no
+step is skipped without the user's yes" is met -- in particular step 3a has run
+against this release's jars.
+
 The git tag is what Maven Central and the container build read. Tag a tree that is
 not fully pushed and the release itself is still correct -- the tag carries the
 commit -- but the BRANCH POINTER is left behind its own release tag, which is
@@ -214,42 +313,78 @@ head is an ancestor of the tagged commit. Never force-push or move the tag to
 Remember the OTHER repos too. The container lives in a separate repo with a branch
 per version, and the same split applies there.
 
-## 2a. Build the jars (grouper-build Jenkinsfile)
+## 2a. Build the jars (GitHub workflow)
 
-The jars are built and deployed to Maven Central by a separate repo,
-`grouperContainer/grouper-build_v7` (v6: `grouper-build_v6`), with one branch per
-release like the container repo. **The user creates the release branch and
-commits/pushes; the AI edits the Jenkinsfile on it.** Check
-`git branch --show-current` shows the new version first.
+The jars are built, signed and deployed to Maven Central by the **Release Grouper
+jars** workflow in https://github.com/Internet2-Grouper/grouper-maven-build. One
+workflow on `main` covers v4, v6 and v7. There is no branch to create and no file
+to edit: the version is typed in, and it builds the `GROUPER_RELEASE_<version>`
+tag, so the tag must already be pushed (step 2). (Until December 2026 this was a
+Jenkinsfile on one branch per release; those branches and the `Jenkinsfile` still
+in the repo are history only.)
 
-Edit two things in `Jenkinsfile`:
+The user runs it:
 
-- **Version:** `def git_tag = '<version>'` (e.g. `'7.5.1'`). It builds the
-  `GROUPER_RELEASE_<version>` tag, so the tag must already be pushed (step 2).
-- **Java:** the `JAVA_HOME='.../amazon-corretto-<ver>-linux-x64'` line inside
-  `environment {}` -- set it to the current latest Corretto 17. Get it from the
-  redirect the Jenkins JDK tool itself downloads:
+1. **Actions -> Release Grouper jars -> Run workflow**, branch `main`, version
+   `<version>`, **publish unchecked**. This is the dry run: it builds and signs
+   but uploads nothing.
+2. If the dry run passes, run it again with **publish checked**. Publishing to
+   Maven Central cannot be undone, so never skip the dry run.
+3. The publish run only stages the release. The user then releases it in the
+   Sonatype Central Portal.
 
-  ```bash
-  curl -sI https://corretto.aws/downloads/latest/amazon-corretto-17-x64-linux-jdk.tar.gz | grep -i '^location'
-  ```
+Each run takes about 4 to 8 minutes, and the start and result post to Slack
+(`#trusted-access-platform-build-log` by default). To look at a run:
 
-  (`.../resources/17.0.20.12.1/...` -> `17.0.20.12.1`). That line is
-  informational; the mvn steps do not depend on it.
+```bash
+gh run list -R Internet2-Grouper/grouper-maven-build --limit 5
+gh run view <run id> -R Internet2-Grouper/grouper-maven-build --log-failed
+```
 
-**How the mvn steps get JAVA_HOME, and why it must not be resolved up front.**
-The `Corretto-JDK17` tool installs from the corretto "latest" URL, so
-`withMaven(jdk: ...)` re-unpacks it whenever Corretto releases, deleting the old
-nested `amazon-corretto-*` directory. On 7.5.1 the Jenkinsfile ran a `find` at
-node start, got `17.0.20.10.1`, then the tool unpacked `17.0.20.12.1` over it and
-maven failed with `The JAVA_HOME environment variable is not defined correctly`.
-The fix (in the Jenkinsfile since 7.5.1): `java_home` is a single-quoted
-`$(find ... -name "amazon-corretto-*" | sort -V | tail -1)` string that each `sh`
-step expands AFTER the tool is installed. If you see that error again, check that
-nothing reintroduced an up-front `sh(returnStdout: true)` lookup.
+Before the container build, confirm the jars are on Maven Central. Every line
+must say 200 (on 6.7.0 it was the same seven artifacts as 6.6.0):
 
-Note: this Corretto is only the BUILD JDK. The Corretto in the release notes
-`Versions` cell is the container's, read from the running image (step 7).
+```bash
+for a in grouper grouperClient grouper-ui grouper-ws grouper-ws-parent grouper-parent grouper-authentication-logic; do
+  curl -s -o /dev/null -w "%{http_code} $a\n" -I \
+    "https://repo1.maven.org/maven2/edu/internet2/middleware/grouper/$a/<version>/$a-<version>.pom"
+done
+```
+
+Note: the workflow uses the latest Corretto 17, but that is only the BUILD JDK.
+The Corretto in the release notes `Versions` cell is the container's, read from
+the running image (step 7).
+
+## 2b. Build the container image (GitHub workflow)
+
+The image is built and pushed to Docker Hub by the **Build Grouper container**
+workflow in https://github.com/Internet2-Grouper/grouper-container-build. Unlike
+the jars, this repo DOES have one branch per release (step 3), and the branch name
+is the image tag. GitHub runs the copy of the workflow that is on that branch.
+
+**Pushing the branch does not start a build.** Someone has to run it, and only
+after the jars are on Maven Central (step 2a), because the Dockerfile downloads
+them.
+
+1. Check that `.github/workflows/build-container.yml` is on the release branch. A
+   branch cut from a release older than the workflow does not have it (6.7.0 did
+   not); copy it from the newest release branch, for the user to commit and push.
+2. Check that the pushed branch has the final container commit.
+3. **Actions -> Build Grouper container -> Run workflow**, pick the `<version>`
+   branch (never `main`, which is refused). Leave **overwrite** unchecked: the
+   build then stops if that tag is already on Docker Hub. Replacing a published
+   tag needs the user's explicit yes, since sites may already have pulled it.
+
+The user can click it, or the AI starts it when the user asks for the container
+build (this publishes a public image, so not without being asked):
+
+```bash
+gh workflow run build-container.yml -R Internet2-Grouper/grouper-container-build --ref <version>
+gh run list -R Internet2-Grouper/grouper-container-build --branch <version> --limit 1
+```
+
+It builds amd64 and arm64 and takes about 13 to 17 minutes. The digest is in the
+run summary and in the Slack message.
 
 ## 3. Container prep (Dockerfile)
 
@@ -257,7 +392,9 @@ The container repo has one branch per release, named for the version (`7.4.0`,
 `7.5.0`, `7.5.1`), each cut from the previous release's branch. **The user
 creates the new release branch themselves** -- do not create or switch branches
 in the container repo. Check `git branch --show-current` shows the new version,
-then edit the files on it; the user commits and pushes.
+then edit the files on it; the user commits and pushes, the first time with
+`git push -u origin <version>` (a plain `git push` fails on a new branch that still
+tracks the previous release's branch).
 
 The container Dockerfile pins `ARG GROUPER_CONTAINER_VERSION`,
 `ARG GROUPER_VERSION`, `ARG TOMCAT_VERSION`, and the OS/Java base. Bump both
@@ -277,8 +414,48 @@ bump:
   software mirror (`software.internet2.edu/grouper/downloads/tools/`), not Apache.
   Confirm `apache-tomcat-<version>.tar.gz` is present there (use a ranged GET --
   the mirror may 404 on HEAD but serve 206 on GET).
+- **v4 only: get the newest Shibboleth SP base image.** The v4 Dockerfile starts
+  with `FROM i2incommon/shibboleth_sp:<shib version>_<MMDDYYYY>_rocky9_multiarch`,
+  a dated tag, so OS, httpd and Shibboleth fixes only arrive when that line is
+  changed. (v6 and v7 build from Rocky directly and do not use it.) On every v4
+  release, list the tags and move to the newest one if it is newer than the pin:
 
-## 3a. Third-party jar vulnerability scan (before the tag)
+  ```bash
+  curl -s 'https://hub.docker.com/v2/repositories/i2incommon/shibboleth_sp/tags?page_size=100&ordering=last_updated' \
+    | python3 -c "import json,sys; [print(t['last_updated'][:10], t['name'], [i['architecture'] for i in t['images']]) for t in json.load(sys.stdin)['results']]" \
+    | grep rocky9_multiarch
+  ```
+
+  Use only final tags (no `rc`, `beta` or branch names), with both `amd64` and
+  `arm64`, on the same Rocky major and the same Shibboleth major as the pin. If
+  the only newer image is a new major of either (e.g. Shibboleth 3.x to 4.0.0,
+  first published 2026-12-21, or rocky9 to rocky10), stop and ask the user: it can
+  need config changes. If there is nothing newer, say so. After the build, confirm
+  the versions with the v4 command in step 7 (`httpd -v`, `shibd -v`).
+
+## 3a. Third-party jar vulnerability scan (FIRST step of the release, before any tests and before the tag, MANDATORY every release)
+
+Run it, and commit the bumps, before any test runs -- see "Rule: jar bumps first,
+before any tests run".
+
+Run this on EVERY release -- minor, patch, security-only, or one where no pom
+changed. New CVEs are published against jars that did not change, so "the poms are
+the same as last time" is exactly when this scan finds something. Skipping it needs
+the user's explicit yes (see "Rule: no step is skipped without the user's yes").
+
+**Every flagged jar gets bumped.** Sites run scanners against the image, and a
+flagged CVE becomes a support question whether or not Grouper uses the vulnerable
+feature. So do NOT skip a bump because "Grouper does not use that class/task/
+format" -- bump every jar in the image that has a CVE to a release that clears it.
+If no fixed release exists yet, bump to the newest release anyway and list the open
+CVE (and why it does not affect Grouper, if known) in the release notes.
+
+Do not rely on mvnrepository.com's "Vulnerabilities from dependencies" list alone.
+It reads each dependency's own pom and ignores the `netty-bom` / `jackson-bom`
+dependency management in grouper-parent, so it reports old transitive versions
+(e.g. netty 4.1.72) that the image does not ship, and it misses jars the poms never
+name. Scan the jars in the image. But DO use mvnrepository (and NVD) as the second
+source in step 2b below: what it lists is what site scanners will show.
 
 Tomcat is not the only thing that ships. Scan every jar in the PREVIOUS release's
 image (the poms usually have not changed, so it is what this release would ship)
@@ -294,6 +471,26 @@ tag so the bumps ship in this release. No scanner needs to be installed:
    {"ecosystem":"Maven","name":"g:a"},"version":"v"}...]}`, then
    `GET /v1/vulns/<id>` for severity (`database_specific.severity`) and the fixed
    versions. Skip withdrawn advisories.
+2b. **Second source, required -- the OSV package query misses most CVEs.** Many
+   2026 CVE records in OSV carry only git-commit ranges (no Maven versions), and
+   their GHSA aliases are often not in OSV, so a `querybatch` by Maven package does
+   not match them. On 7.10.0 the package query found only proton-j; the image also
+   had open CVEs in postgresql, jackson-databind, jackson-dataformat-cbor, ant and
+   commons-codec. So also:
+   - Open `https://mvnrepository.com/artifact/edu.internet2.middleware.grouper/grouper/<prev>`
+     (ask the user for a screenshot if the page will not load) and collect every
+     CVE id it lists.
+   - For each CVE id, read the record (`GET https://api.osv.dev/v1/vulns/<CVE>`; if
+     OSV 404s, `https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=<CVE>`). The
+     affected and fixed versions are in the `details` text ("prior to 42.7.15",
+     "through 0.34.1", "fixed in 4.2.17.Final"). Parse with `json.loads(...,
+     strict=False)`: some details contain raw control characters.
+   - Compare against the version the IMAGE ships (step 1), not the version
+     mvnrepository shows. A CVE fixed below the image's version is a false
+     positive from the BOM override (netty 4.2.19 vs advisories fixed in 4.2.17):
+     note it, no bump.
+   - Check every jar of one family is aligned: on 7.10.0 jackson-dataformat-cbor
+     was 2.17.2 while the rest of jackson was 2.22.3.
 3. For each hit, the fix is usually one property in `grouper-parent/pom.xml`
    (`jackson.version`, `jsoup.version`, `log4j.version`, `amqp-client.version`...).
    `git grep` that nothing else pins the old version.
@@ -400,9 +597,14 @@ and the announcement.
 
 ### Wait for the image to actually publish
 
-Pushing the container branch only triggers the Jenkins build; the tag 404s for a
-while afterwards. Do not conclude the build failed from one early check. Poll the
-registry without pulling anything:
+The tag 404s until the container workflow (step 2b) finishes. Wait for the run in
+the background, so the session is notified when it ends:
+
+```bash
+gh run watch <run id> -R Internet2-Grouper/grouper-container-build --exit-status --interval 30
+```
+
+Then confirm the tag is in the registry, without pulling anything:
 
 ```bash
 TOKEN=$(curl -s "https://auth.docker.io/token?service=registry.docker.io&scope=repository:i2incommon/grouper:pull" \
@@ -421,11 +623,7 @@ curl -s -o /dev/null -w 'HTTP %{http_code}  digest: %header{docker-content-diges
   -I "https://registry-1.docker.io/v2/i2incommon/grouper/manifests/<version>"
 ```
 
-Rather than checking by hand, run that manifest HEAD in a background loop (a new
-token each pass, `sleep 60`, stop on HTTP 200, give up after ~90 minutes) so the
-session is notified when it lands. The 7.8.0 image took about 22 minutes after
-the container branch was pushed. The jars publish separately: Maven Central has
-`.../grouper/<version>/grouper-<version>.pom` well before the image.
+It should match the digest in the workflow run summary.
 
 ### Compose file
 
@@ -553,7 +751,7 @@ The v7 quickstart runs UI, WS and daemon in ONE webapp, so everything is under
 
 The Rocky minor can not be read off the Dockerfile or the image labels: the base
 is pinned to a **floating major** (`ARG ROCKY_VERSION=9`), and the label reports
-only `version: 9`. But both values are whatever is newest when Jenkins builds, so
+only `version: 9`. But both values are whatever is newest when the image builds, so
 read them from the same sources the build pulls from:
 
 - **Rocky:** the minor tag whose digest equals the floating `9` tag (the newest
@@ -603,7 +801,7 @@ docker run --rm i2incommon/grouper:<version> bash -c "java -version && httpd -v 
 The `Status:` / `Digest:` lines of the pull also give the sha256 for the row.
 Read Corretto from the `Corretto-17.0.20.12.1` token, not the `openjdk version`
 line (that reads `17.0.20.1`). If any value differs from the row (a release
-landed between step 0 and the Jenkins build), fix the row. The user may run this
+landed between step 0 and the container build), fix the row. The user may run this
 on the demo server right after upgrading it -- that counts; the quickstart above
 remains the functional test.
 

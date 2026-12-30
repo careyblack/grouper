@@ -7,25 +7,25 @@
 	                        value="${guiGrouperObjectTypesAttributeValue.grouperObjectTypesAttributeValue}" />
                       
                       <h4>
-                        ${textContainer.text['objectTypeHasTypeLabel'] }: ${grouperObjectTypesAttributeValue.objectTypeName }
+                        ${textContainer.text['objectTypeHasTypeLabel'] }: ${grouper:escapeHtml(grouperObjectTypesAttributeValue.objectTypeName)}
                         
                         <c:if test="${grouperObjectTypesAttributeValue.directAssignment}">
 	                        <c:choose>
 	                          <c:when test="${ObjectType == 'Folder'}">
 	                            
-	                            <a title="${textContainer.text['objectTypeTitleRemoveThisObjectType'] }" href="#" 
-	                                   onclick="if (confirmChange('${textContainer.textEscapeSingleDouble['objectTypeConfirmObjectTypeRemoval']}')) { return guiV2link('operation=UiV2GrouperObjectTypes.removeObjectTypeFromFolder&stemId=${grouperRequestContainer.stemContainer.guiStem.stem.id}&grouperObjectTypeName=${grouperObjectTypesAttributeValue.objectTypeName}'); } return false;"
+	                            <button type="button" class="grouper-linkbutton" title="${textContainer.text['objectTypeTitleRemoveThisObjectType'] }" 
+	                                   onclick="if (confirmChange('${textContainer.textEscapeSingleDouble['objectTypeConfirmObjectTypeRemoval']}')) { ajax('../app/UiV2GrouperObjectTypes.removeObjectTypeFromFolder?stemId=${grouper:escapeUrl(grouperRequestContainer.stemContainer.guiStem.stem.id)}&grouperObjectTypeName=${grouper:escapeUrl(grouperObjectTypesAttributeValue.objectTypeName)}'); } return false;"
 	                                  >
 	                                  <span style="font-size: 14px; font-weight: normal;">${textContainer.text['objectTypeTextRemoveThisObjectType'] }</span>
-	                            </a>
+	                            </button>
 	                          </c:when>
 	                          <c:otherwise>
 	                          
-	                          <a title="${textContainer.text['objectTypeTitleRemoveThisObjectType'] }" href="#" 
-	                                   onclick="if (confirmChange('${textContainer.textEscapeSingleDouble['objectTypeConfirmObjectTypeRemoval']}')) { return guiV2link('operation=UiV2GrouperObjectTypes.removeObjectTypeFromGroup&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}&grouperObjectTypeName=${grouperObjectTypesAttributeValue.objectTypeName}'); } return false;"
+	                          <button type="button" class="grouper-linkbutton" title="${textContainer.text['objectTypeTitleRemoveThisObjectType'] }" 
+	                                   onclick="if (confirmChange('${textContainer.textEscapeSingleDouble['objectTypeConfirmObjectTypeRemoval']}')) { ajax('../app/UiV2GrouperObjectTypes.removeObjectTypeFromGroup?groupId=${grouper:escapeUrl(grouperRequestContainer.groupContainer.guiGroup.group.id)}&grouperObjectTypeName=${grouper:escapeUrl(grouperObjectTypesAttributeValue.objectTypeName)}'); } return false;"
 	                                  >
 	                                  <span style="font-size: 14px; font-weight: normal;">${textContainer.text['objectTypeTextRemoveThisObjectType'] }</span>
-	                          </a>
+	                          </button>
 	                          </c:otherwise>
 	                        </c:choose>
                         </c:if>
@@ -88,7 +88,7 @@
 	                            <tr>
 	                              <td style="vertical-align: top; white-space: nowrap;"><strong>${textContainer.text['objectTypeDataOwnerLabel'] }</strong></td>
 	                              <td>
-	                                ${grouperObjectTypesAttributeValue.objectTypeDataOwner}
+	                                ${grouper:escapeHtml(grouperObjectTypesAttributeValue.objectTypeDataOwner)}
 	                                <br />
 	                                <span class="description">${textContainer.text['objectTypeDataOwnerHint']}</span>
 	                              </td>
@@ -99,7 +99,7 @@
                               <tr>
 	                              <td style="vertical-align: top; white-space: nowrap;"><strong>${textContainer.text['objectTypeMemberDescriptionLabel'] }</strong></td>
 	                              <td>
-	                                ${grouperObjectTypesAttributeValue.objectTypeMemberDescription}
+	                                ${grouper:escapeHtml(grouperObjectTypesAttributeValue.objectTypeMemberDescription)}
 	                                <br />
 	                                <span class="description">${textContainer.text['objectTypeMemberDescriptionHint']}</span>
 	                              </td>
@@ -110,7 +110,7 @@
                               <tr>
 	                              <td style="vertical-align: top; white-space: nowrap;"><strong>${textContainer.text['objectTypeServiceNameLabel'] }</strong></td>
 	                              <td>
-	                                ${grouperObjectTypesAttributeValue.objectTypeServiceName}
+	                                ${grouper:escapeHtml(grouperObjectTypesAttributeValue.objectTypeServiceName)}
 	                                <br />
 	                                <span class="description">${textContainer.text['objectTypeServiceNameHint']}</span>
 	                              </td>

@@ -99,11 +99,21 @@
                         ${textContainer.text['adminAuthenticationLink'] }</a>
                     </c:if>
 
+                	 <c:if test="${grouperRequestContainer.changeLogMonitorContainer.canViewChangeLogMonitor}">
+                      <br /><br /><a id="miscChangeLogMonitorLink" href="?operation=UiV2ChangeLogMonitor.changeLogMonitor" onclick="return handleGuiV2LinkClick(event, 'operation=UiV2ChangeLogMonitor.changeLogMonitor');" style="white-space: nowrap;">
+                        ${textContainer.text['miscChangeLogMonitorLink'] }</a>
+                    </c:if>
+
                 	 <c:if test="${grouperRequestContainer.configurationContainer.configureShow}">
                       <br /><br /><a id="miscConfigureLink" href="?operation=UiV2Configure.index" onclick="return handleGuiV2LinkClick(event, 'operation=UiV2Configure.index');" style="white-space: nowrap;">
                       	${textContainer.text['adminConfigureLink'] }</a>
                     </c:if>
                     
+                    <c:if test="${grouperRequestContainer.customCompositeContainer.canView}">
+                      <br /><br /><a id="miscCustomCompositeLink" href="?operation=UiV2CustomComposite.index" onclick="return handleGuiV2LinkClick(event, 'operation=UiV2CustomComposite.index');" style="white-space: nowrap;">
+                        ${textContainer.text['customCompositeMiscLink'] }</a>
+                    </c:if>
+
                     <c:if test="${grouperRequestContainer.customUiContainer.canViewCustomUiMisc}">
                       <br /><br /><a id="miscCustomUiLink" href="?operation=UiV2CustomUiConfig.viewCustomUiConfigs" onclick="return handleGuiV2LinkClick(event, 'operation=UiV2CustomUiConfig.viewCustomUiConfigs');" style="white-space: nowrap;"
                       >${textContainer.text['customUiMiscLink'] }</a>

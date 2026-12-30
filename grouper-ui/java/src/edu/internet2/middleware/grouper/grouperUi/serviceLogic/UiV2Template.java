@@ -24,7 +24,6 @@ import java.util.regex.Pattern;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
-import org.apache.commons.fileupload.FileItem;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.exception.ExceptionUtils;
@@ -38,6 +37,7 @@ import edu.internet2.middleware.grouper.StemFinder;
 import edu.internet2.middleware.grouper.app.gsh.GrouperGroovyRuntime;
 import edu.internet2.middleware.grouper.app.gsh.GrouperGroovysh;
 import edu.internet2.middleware.grouper.app.gsh.template.GshOutputLine;
+import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateInputMask;
 import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateConfig;
 import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateDecorateForUiInput;
 import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateExec;
@@ -51,6 +51,8 @@ import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateOwnerType;
 import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateTestExec;
 import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateType;
 import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateV2;
+import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateOutput;
+import edu.internet2.middleware.grouper.app.gsh.template.GshTemplateValidationService;
 import edu.internet2.middleware.grouper.app.gsh.template.GshValidationLine;
 import edu.internet2.middleware.grouper.app.jexlTester.ScriptType;
 import edu.internet2.middleware.grouper.cfg.GrouperConfig;
@@ -70,6 +72,7 @@ import edu.internet2.middleware.grouper.grouperUi.beans.ui.ServiceAction;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.TextContainer;
 import edu.internet2.middleware.grouper.internal.util.GrouperUuid;
 import edu.internet2.middleware.grouper.j2ee.GrouperRequestWrapper;
+import edu.internet2.middleware.grouper.j2ee.GrouperUploadedFile;
 import edu.internet2.middleware.grouper.privs.AccessPrivilege;
 import edu.internet2.middleware.grouper.privs.PrivilegeHelper;
 import edu.internet2.middleware.grouper.subj.SubjectHelper;
@@ -206,6 +209,8 @@ public class UiV2Template {
     });
     
     GuiResponseJs guiResponseJs = GuiResponseJs.retrieveGuiResponseJs();
+    // a validation error added below stops the caller before any run (see the end of this method)
+    int actionCountBeforeInputs = GrouperUtil.length(guiResponseJs.getActions());
     
     for (GshTemplateInputConfig gshTemplateInputConfig: gshTemplateConfig.getGshTemplateInputConfigs()) {
       GshTemplateInputConfigAndValue gshTemplateInputConfigAndValue = new GshTemplateInputConfigAndValue();
@@ -218,19 +223,24 @@ public class UiV2Template {
         if (grouperRequestWrapper == null) {
           continue;
         }
-        FileItem gshTemplateFile = grouperRequestWrapper.isMultipart() ? grouperRequestWrapper.getParameterFileItem("config_"+gshTemplateInputConfig.getName()): null;
+        GrouperUploadedFile gshTemplateFile = grouperRequestWrapper.isMultipart() ? grouperRequestWrapper.getParameterUploadedFile("config_"+gshTemplateInputConfig.getName()): null;
         if (gshTemplateFile != null) {
-          String fileName = StringUtils.defaultString(gshTemplateFile == null ? "" : gshTemplateFile.getName());
+          String fileName = StringUtils.defaultString(gshTemplateFile.getFileName());
           try {
-            String directoryName = GrouperUtil.uniqueId();
-            Path tempDirectory = Files.createTempDirectory(directoryName, new FileAttribute[0]);
-            File file = new File(tempDirectory.toAbsolutePath().toString() + File.separatorChar + fileName);
-            gshTemplateFile.write(file);
+            // check the user may run this template on this owner, then write under a new temp dir using only a
+            // sanitized basename of the client file name (it could contain ../)
+            File file = GshTemplateFileUpload.writeUploadAfterAuthorization(gshTemplateConfig, loggedInSubject, gshTemplateFile);
             if (gshTemplateInputConfig.getGshTemplateInputType() == GshTemplateInputType.FILE) {
               value = file;
             } else if (gshTemplateInputConfig.getGshTemplateInputType() == GshTemplateInputType.STRING) {
-              value = FileUtils.readFileToString(file, Charset.defaultCharset());
+              try {
+                value = FileUtils.readFileToString(file, Charset.defaultCharset());
+              } finally {
+                // the contents are in memory now, so the copy on disk is not needed
+                GshTemplateFileUpload.deleteUpload(file);
+              }
             } else {
+              GshTemplateFileUpload.deleteUpload(file);
               throw new RuntimeException("With form element type 'file', input type must be 'string' or 'file'.");
             }
           } catch (Exception e) {
@@ -268,6 +278,9 @@ public class UiV2Template {
       
     }
     
+    // every input with its value before showEl removes some, to delete the uploads that will not be used
+    Map<String, GshTemplateInputConfigAndValue> allInputConfigsMap = new LinkedHashMap<String, GshTemplateInputConfigAndValue>(guiTemplateInputConfigsMap);
+
     //for showEL, loop again and remove the ones where showEL is evaluated to false
     for (GshTemplateInputConfig gshTemplateInputConfig: gshTemplateConfig.getGshTemplateInputConfigs()) {
       
@@ -281,7 +294,8 @@ public class UiV2Template {
           }
         } catch (RuntimeException re) {
           GrouperUtil.injectInException(re, ", script: '" + showElScript + "', ");
-          GrouperUtil.injectInException(re, GrouperUtil.toStringForLog(variableMap));
+          GrouperUtil.injectInException(re, GrouperUtil.toStringForLog(GshTemplateInputMask.variableMapForLog(gshTemplateConfig, variableMap)));
+          GshTemplateFileUpload.deleteUploads(allInputConfigsMap);
           throw re;
         }
         
@@ -289,6 +303,12 @@ public class UiV2Template {
       
     }
     
+    // a validation error stops the caller before the run, and an input hidden by showEl is not passed to the run,
+    // so delete those uploads now; the others are deleted when the run (customTemplateExecute) or the form
+    // decoration (newTemplateHelper) is done
+    GshTemplateFileUpload.deleteUnusedUploads(allInputConfigsMap, guiTemplateInputConfigsMap,
+        actionCountBeforeInputs != GrouperUtil.length(guiResponseJs.getActions()));
+
     guiGshTemplateConfig.setGshTemplateInputConfigAndValues(guiTemplateInputConfigsMap);
     GroupStemTemplateContainer templateContainer = GrouperRequestContainer.retrieveFromRequestOrCreate().getGroupStemTemplateContainer();
     templateContainer.setGuiGshTemplateConfig(guiGshTemplateConfig);
@@ -329,6 +349,8 @@ public class UiV2Template {
       
       exec.assignConfigId(templateType);
       exec.assignCurrentUser(loggedInSubject);
+      // GRP-7598: a UI run with no owner needs allowUiFromNoOwner
+      exec.assignRunFromUi(true);
       
       HttpServletRequest httpServletRequest = GrouperUiFilter.retrieveHttpServletRequest();
       String remoteAddr = httpServletRequest == null ? null : httpServletRequest.getRemoteAddr();
@@ -349,6 +371,11 @@ public class UiV2Template {
       GshTemplateConfig gshTemplateConfig = new GshTemplateConfig(templateType);
       gshTemplateConfig.populateConfiguration();
       
+      // SECURITY: check enabled / owner / who can run it BEFORE populating inputs: an input's showEl
+      // runs in populateCustomTemplateInputs with the unrestricted expression engine
+      if (!customTemplatePreflightOrAddErrors(templateType, loggedInSubject, group, stem)) {
+        return;
+      }
       int actionCount = GrouperUtil.length(GuiResponseJs.retrieveGuiResponseJs().getActions());
       Map<String, GshTemplateInputConfigAndValue> gshTemplateInputs = populateCustomTemplateInputs(request, templateType);
       if (gshTemplateInputs == null || actionCount != GrouperUtil.length(GuiResponseJs.retrieveGuiResponseJs().getActions())) {
@@ -399,6 +426,8 @@ public class UiV2Template {
             LOG.error("error", re);
           } finally {
             // we done
+            // the run is done (maybe on a background thread after the request returned): delete its uploads
+            GshTemplateFileUpload.deleteUploads(gshTemplateInputs);
             exec.getProgressBean().setComplete(true);
           }
           return null;
@@ -442,10 +471,19 @@ public class UiV2Template {
     Group group = null;
     try {
       grouperSession = GrouperSession.start(loggedInSubject);
-      stem = UiV2Stem.retrieveStemHelper(request, false, false, false).getStem();
-      group = UiV2Group.retrieveGroupHelper(request, AccessPrivilege.VIEW, false).getGroup();
+      int actionCountBeforeOwner = GrouperUtil.length(GuiResponseJs.retrieveGuiResponseJs().getActions());
+      // GRP-7598: for a template with allowUiFromNoOwner, a folder or group it cannot run on is ignored (old urls
+      // that pass one keep working); see ignoreStemParams / ignoreGroupParams
+      GshTemplateConfig noOwnerConfig = customTemplateNoOwnerConfig(request.getParameter("templateType"));
+      boolean ignoreStemParams = ignoreStemParams(noOwnerConfig);
+      boolean ignoreGroupParams = ignoreGroupParams(noOwnerConfig);
+      stem = ignoreStemParams ? null : UiV2Stem.retrieveStemHelper(request, false, false, false).getStem();
+      group = ignoreGroupParams ? null : UiV2Group.retrieveGroupHelper(request, AccessPrivilege.VIEW, false).getGroup();
       
-      if (stem == null && group == null) {
+      // GRP-7598: no owner is ok for a gsh template with allowUiFromNoOwner (preflight below checks the user)
+      // an owner that was asked for, that the template could run on, but not found (or not visible) stops here
+      if (stem == null && group == null && (noOwnerConfig == null || requestHasOwnerParam(request, ignoreStemParams, ignoreGroupParams))) {
+        templateNotAvailableMessageIfNone(actionCountBeforeOwner);
         return;
       }
       
@@ -464,6 +502,8 @@ public class UiV2Template {
       
       exec.assignConfigId(templateType);
       exec.assignCurrentUser(loggedInSubject);
+      // GRP-7598: a UI run with no owner needs allowUiFromNoOwner
+      exec.assignRunFromUi(true);
       
       HttpServletRequest httpServletRequest = GrouperUiFilter.retrieveHttpServletRequest();
       String remoteAddr = httpServletRequest == null ? null : httpServletRequest.getRemoteAddr();
@@ -477,7 +517,7 @@ public class UiV2Template {
         } else {
           exec.assignOwnerStemName(stem.getName());
         }
-      } else {
+      } else if (group != null) {
         exec.assignGshTemplateOwnerType(GshTemplateOwnerType.group);
         exec.assignOwnerGroupName(group.getName());
       }
@@ -485,6 +525,11 @@ public class UiV2Template {
       GshTemplateConfig gshTemplateConfig = new GshTemplateConfig(templateType);
       gshTemplateConfig.populateConfiguration();
       
+      // SECURITY: check enabled / owner / who can run it BEFORE populating inputs: an input's showEl
+      // runs in populateCustomTemplateInputs with the unrestricted expression engine
+      if (!customTemplatePreflightOrAddErrors(templateType, loggedInSubject, group, stem)) {
+        return;
+      }
       int actionCount = GrouperUtil.length(GuiResponseJs.retrieveGuiResponseJs().getActions());
       Map<String, GshTemplateInputConfigAndValue> gshTemplateInputs = populateCustomTemplateInputs(request, templateType);
       
@@ -535,6 +580,8 @@ public class UiV2Template {
             LOG.error("error", re);
           } finally {
             // we done
+            // the run is done (maybe on a background thread after the request returned): delete its uploads
+            GshTemplateFileUpload.deleteUploads(gshTemplateInputs);
             exec.getProgressBean().setComplete(true);
           }
           return null;
@@ -566,7 +613,9 @@ public class UiV2Template {
         
         // if we are done and not moving pages, then redraw the form
         if (StringUtils.equalsIgnoreCase("NONE", redirectToGrouperOperation)) {
-          boolean simplifiedUi = GrouperConfig.retrieveConfig().propertyValueBoolean("grouperGshTemplate." + exec.getConfigId() + ".simplifiedUi", false);
+          // a no-owner run is always on the simplified screen (there is no folder or group screen to draw it in)
+          boolean simplifiedUi = (stem == null && group == null)
+              || GrouperConfig.retrieveConfig().propertyValueBoolean("grouperGshTemplate." + exec.getConfigId() + ".simplifiedUi", false);
 
           newTemplateHelper(request, response, simplifiedUi, true, false);
         }
@@ -620,9 +669,12 @@ public class UiV2Template {
     
     GrouperRequestContainer.retrieveFromRequestOrCreate().getGshTemplateContainer().setGshTemplateExec(gshTemplateExec);
 
-    boolean simplifiedUi = GrouperConfig.retrieveConfig().propertyValueBoolean("grouperGshTemplate." + gshTemplateExec.getConfigId() + ".simplifiedUi", false);
-
     if (gshTemplateExec != null) {
+
+      // GRP-7598: a run with no owner (allowUiFromNoOwner) is on the simplified screen
+      boolean noOwner = StringUtils.isBlank(gshTemplateExec.getOwnerStemName()) && StringUtils.isBlank(gshTemplateExec.getOwnerGroupName());
+      boolean simplifiedUi = noOwner
+          || GrouperConfig.retrieveConfig().propertyValueBoolean("grouperGshTemplate." + gshTemplateExec.getConfigId() + ".simplifiedUi", false);
       
       // endless loop?
       if (gshTemplateExec.getProgressBean().isThisLastStatus()) {
@@ -648,7 +700,9 @@ public class UiV2Template {
         GrouperRequestContainer.retrieveFromRequestOrCreate().getGroupContainer().setGuiGroup(new GuiGroup(group));
       }
       
-      if (stem == null && group == null) {
+      // the owner is gone (e.g. the template deleted it): go to the root folder after.  With no owner at all
+      // there is nowhere to go, so the messages show on the simplified screen
+      if (stem == null && group == null && !noOwner) {
         stem = StemFinder.findRootStem(GrouperSession.staticGrouperSession());
       }
 
@@ -834,7 +888,11 @@ public class UiV2Template {
             if (downloadFileName == null) {
               LOG.error("gsh template: " + templateType + " returned download file id that does not exist: " + downloadGrouperFileId);
             } else {
-              String downloadUrl = UiV2DownloadFile.downloadUrl(downloadGrouperFileId);
+              // SECURITY: bind the link to the version the template saved, so if another user re-saves the same
+              // template file (same row id) before this request registers the link, the link 404s instead of
+              // serving the other user's contents
+              String downloadUrl = UiV2DownloadFile.downloadUrl(downloadGrouperFileId,
+                  gshTemplateExecOutput.getGshTemplateOutput().getDownloadGrouperFileVersion());
               String downloadMessage = TextContainer.retrieveFromRequest().getText().get("stemTemplateCustomGshTemplateDownloadFile");
               downloadMessage = StringUtils.replace(downloadMessage, "$$downloadUrl$$", GrouperUtil.escapeHtml(downloadUrl, true));
               downloadMessage = StringUtils.replace(downloadMessage, "$$fileName$$", GrouperUtil.escapeHtml(downloadFileName, true));
@@ -1353,6 +1411,166 @@ public class UiV2Template {
   }
 
   /**
+   * GRP-7598: a template screen could not go on with no folder or group (the template needs one, or the one
+   * asked for was not found).  Show a short message instead of a blank screen, unless the folder or group lookup
+   * already showed one.  The message is the same for every reason, so it does not tell the user whether the
+   * template, folder or group exists
+   * @param actionCountBeforeOwner number of screen actions before the folder and group were looked up
+   */
+  private static void templateNotAvailableMessageIfNone(int actionCountBeforeOwner) {
+    GuiResponseJs guiResponseJs = GuiResponseJs.retrieveGuiResponseJs();
+    if (GrouperUtil.length(guiResponseJs.getActions()) == actionCountBeforeOwner) {
+      guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error,
+          TextContainer.retrieveFromRequest().getText().get("gshTemplateNotAvailable")));
+    }
+  }
+
+  /**
+   * GRP-7598: true if the request names an owner folder or group (any of the ids, names or indexes the owner
+   * lookups read), not counting ones that are being ignored.  When one was sent but did not resolve (missing,
+   * or the user cannot VIEW it), the screen stops instead of running a no-owner template with the owner
+   * silently dropped
+   * @param request
+   * @param ignoreStemParams true to not count stemId / stemName / stemIndex
+   * @param ignoreGroupParams true to not count groupId / groupName / groupIndex
+   * @return true if an owner was asked for
+   */
+  private static boolean requestHasOwnerParam(HttpServletRequest request, boolean ignoreStemParams, boolean ignoreGroupParams) {
+    if (!ignoreStemParams) {
+      for (String paramName : new String[] {"stemId", "stemName", "stemIndex"}) {
+        if (!StringUtils.isBlank(request.getParameter(paramName))) {
+          return true;
+        }
+      }
+    }
+    if (!ignoreGroupParams) {
+      for (String paramName : new String[] {"groupId", "groupName", "groupIndex"}) {
+        if (!StringUtils.isBlank(request.getParameter(paramName))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * GRP-7598: for a template that the UI can run with no owner but that does not show on folders, a folder in
+   * the request could never be used (the run would be refused on it), so it is ignored and the template runs with
+   * no owner.  That keeps old urls that pass a stemId working.  It does not widen anything: the user could leave
+   * the folder off, and who may run the template is still checked
+   * @param noOwnerConfig from customTemplateNoOwnerConfig, null if the template cannot run with no owner
+   * @return true if stemId / stemName / stemIndex should be ignored
+   */
+  private static boolean ignoreStemParams(GshTemplateConfig noOwnerConfig) {
+    return noOwnerConfig != null && !noOwnerConfig.isShowOnFolders();
+  }
+
+  /**
+   * GRP-7598: same as ignoreStemParams, for groups: a template that the UI can run with no owner but that does
+   * not show on groups ignores groupId / groupName / groupIndex
+   * @param noOwnerConfig from customTemplateNoOwnerConfig, null if the template cannot run with no owner
+   * @return true if groupId / groupName / groupIndex should be ignored
+   */
+  private static boolean ignoreGroupParams(GshTemplateConfig noOwnerConfig) {
+    return noOwnerConfig != null && !noOwnerConfig.isShowOnGroups();
+  }
+
+  /**
+   * GRP-7598: the config of a custom gsh template that may be run with no owner folder or group
+   * from the UI (allowUiFromNoOwner), so a template screen with no stemId / groupId goes on instead of stopping.  This only
+   * decides whether the screen proceeds: whether the user may run the template is still checked by
+   * customTemplatePreflightOrAddErrors (and again by the validation service when it runs).  Built-in templates
+   * always need an owner
+   * @param templateType template config id from the request
+   * @return the populated config if the template can be run with no owner from the UI, else null
+   */
+  private static GshTemplateConfig customTemplateNoOwnerConfig(String templateType) {
+    if (StringUtils.isBlank(templateType)) {
+      return null;
+    }
+    try {
+      GshTemplateConfig gshTemplateConfig = new GshTemplateConfig(templateType);
+      gshTemplateConfig.populateConfiguration();
+      if (gshTemplateConfig.isAllowUiFromNoOwner() && gshTemplateConfig.getGshTemplateType() == GshTemplateType.gsh) {
+        return gshTemplateConfig;
+      }
+      return null;
+    } catch (RuntimeException re) {
+      // not a gsh template config (e.g. a built-in template), or bad config: needs an owner
+      LOG.debug("Template is not a no-owner gsh template: " + templateType, re);
+      return null;
+    }
+  }
+
+  /**
+   * Before a custom gsh template form is rendered (which loads the V2 template class and runs its
+   * decorateTemplateForUiDisplay), check that the logged in user may use this template on this group or folder:
+   * the template is enabled, is allowed on the owner, and the user satisfies its securityRunType.  The template
+   * dropdown (GroupStemTemplateContainer) only hides templates, so without this a direct request with
+   * templateType=&lt;config id&gt; would run the code of a disabled or restricted template.
+   * On failure the validation messages are shown as errors.
+   * @param templateType gsh template config id from the request
+   * @param loggedInSubject
+   * @param group owner group or null
+   * @param stem owner folder or null
+   * @return true if ok to proceed, false if not allowed (and errors were added to the screen)
+   */
+  private static boolean customTemplatePreflightOrAddErrors(final String templateType, final Subject loggedInSubject, 
+      final Group group, final Stem stem) {
+    
+    GshTemplateOutput gshTemplateOutput = new GshTemplateOutput();
+    boolean allowed = false;
+    try {
+      
+      // build the exec the same way customTemplateExecute does, so the checks are the ones execution runs
+      GshTemplateExec gshTemplateExec = new GshTemplateExec();
+      gshTemplateExec.assignConfigId(templateType);
+      gshTemplateExec.assignCurrentUser(loggedInSubject);
+      // GRP-7598: a UI run with no owner needs allowUiFromNoOwner
+      gshTemplateExec.assignRunFromUi(true);
+      HttpServletRequest httpServletRequest = GrouperUiFilter.retrieveHttpServletRequest();
+      gshTemplateExec.assignRemoteAddr(httpServletRequest == null ? null : httpServletRequest.getRemoteAddr());
+      if (stem != null) {
+        gshTemplateExec.assignGshTemplateOwnerType(GshTemplateOwnerType.stem);
+        gshTemplateExec.assignOwnerStemName(stem.isRootStem() ? ":" : stem.getName());
+      } else if (group != null) {
+        gshTemplateExec.assignGshTemplateOwnerType(GshTemplateOwnerType.group);
+        gshTemplateExec.assignOwnerGroupName(group.getName());
+      }
+      
+      GshTemplateConfig gshTemplateConfig = new GshTemplateConfig(templateType);
+      gshTemplateConfig.populateConfiguration();
+      gshTemplateConfig.setCurrentUser(loggedInSubject);
+      
+      allowed = new GshTemplateValidationService().validatePreflight(gshTemplateConfig, gshTemplateExec, gshTemplateOutput);
+      
+    } catch (RuntimeException re) {
+      // e.g. unknown template id or bad config: fail closed
+      LOG.warn("Error checking gsh template: " + templateType, re);
+      allowed = false;
+    }
+    
+    if (allowed) {
+      return true;
+    }
+    
+    GuiResponseJs guiResponseJs = GuiResponseJs.retrieveGuiResponseJs();
+    boolean addedMessage = false;
+    for (GshValidationLine gshValidationLine : GrouperUtil.nonNull(gshTemplateOutput.getValidationLines())) {
+      // validation line text is externalized text with escaped values, same as shown after a run
+      if (StringUtils.isNotBlank(gshValidationLine.getText())) {
+        guiResponseJs.addAction(GuiScreenAction.newMessageAppend(GuiMessageType.error, gshValidationLine.getText()));
+        addedMessage = true;
+      }
+    }
+    if (!addedMessage) {
+      guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error, 
+          "Template is not available: " + GrouperUtil.escapeHtml(templateType, true)));
+    }
+    return false;
+  }
+  
+  /**
    * Show fields for new template
    * @param request
    * @param response
@@ -1369,10 +1587,30 @@ public class UiV2Template {
     boolean startedSession = grouperSession == null;
     try {
       grouperSession = startedSession ? GrouperSession.start(loggedInSubject) : grouperSession;
-      stem = UiV2Stem.retrieveStemHelper(request, false, false, false).getStem();
-      group = UiV2Group.retrieveGroupHelper(request, AccessPrivilege.VIEW, false).getGroup();
       
-      if (stem == null && group == null) {
+      // GRP-7598: the simplified screen's message area is in its top container, which used to be drawn only
+      // with the form, so a refusal (template not available, not allowed to run it) left a blank page.  Draw it
+      // first so any message below has somewhere to show; the form path draws it again, which is harmless
+      if (simplifiedRequest) {
+        GuiResponseJs.retrieveGuiResponseJs().addAction(GuiScreenAction.newInnerHtmlFromJsp("#theTopContainer", 
+            "/WEB-INF/grouperUi2/gshTemplate/indexGshSimplifiedUiTopContainer.jsp"));
+      }
+
+      int actionCountBeforeOwner = GrouperUtil.length(GuiResponseJs.retrieveGuiResponseJs().getActions());
+      // GRP-7598: for a template with allowUiFromNoOwner, a folder or group it cannot run on is ignored (old urls
+      // that pass one keep working); see ignoreStemParams / ignoreGroupParams
+      GshTemplateConfig noOwnerConfig = customTemplateNoOwnerConfig(request.getParameter("templateType"));
+      boolean ignoreStemParams = ignoreStemParams(noOwnerConfig);
+      boolean ignoreGroupParams = ignoreGroupParams(noOwnerConfig);
+      stem = ignoreStemParams ? null : UiV2Stem.retrieveStemHelper(request, false, false, false).getStem();
+      group = ignoreGroupParams ? null : UiV2Group.retrieveGroupHelper(request, AccessPrivilege.VIEW, false).getGroup();
+      
+      // GRP-7598: no owner is ok for a gsh template with allowUiFromNoOwner (preflight below checks the user),
+      // and it is always drawn on the simplified screen since there is no folder or group screen to draw it in
+      boolean noOwner = stem == null && group == null;
+      // an owner that was asked for, that the template could run on, but not found (or not visible) stops here
+      if (noOwner && (noOwnerConfig == null || requestHasOwnerParam(request, ignoreStemParams, ignoreGroupParams))) {
+        templateNotAvailableMessageIfNone(actionCountBeforeOwner);
         return;
       }
       
@@ -1402,6 +1640,10 @@ public class UiV2Template {
 
         if (templateLogic == null) {
           // must be gsh custom template
+          // check enabled / owner / who can run it BEFORE populating inputs and loading or decorating the template
+          if (!customTemplatePreflightOrAddErrors(templateType, loggedInSubject, group, stem)) {
+            return;
+          }
           int actionCount = GrouperUtil.length(GuiResponseJs.retrieveGuiResponseJs().getActions());
           Map<String, GshTemplateInputConfigAndValue> customTemplateInputs = populateCustomTemplateInputs(request, templateType);
           if (customTemplateInputs == null || actionCount !=  GrouperUtil.length(GuiResponseJs.retrieveGuiResponseJs().getActions())) {
@@ -1446,14 +1688,13 @@ public class UiV2Template {
       GuiResponseJs guiResponseJs = GuiResponseJs.retrieveGuiResponseJs();
       
       if (simplifiedRequest) {
-        guiResponseJs.addAction(GuiScreenAction.newInnerHtmlFromJsp("#theTopContainer", 
-            "/WEB-INF/grouperUi2/gshTemplate/indexGshSimplifiedUiTopContainer.jsp"));
+        // the top container was drawn at the start (GRP-7598), drawing it again would wipe any message
         guiResponseJs.addAction(GuiScreenAction.newInnerHtmlFromJsp("#grouperMainContentDivId", 
             "/WEB-INF/grouperUi2/gshTemplate/simplifiedNewTemplate.jsp"));
       } else {
       
         if (!StringUtils.isBlank(templateType)) {
-          if (GrouperConfig.retrieveConfig().propertyValueBoolean(
+          if (noOwner || GrouperConfig.retrieveConfig().propertyValueBoolean(
               "grouperGshTemplate." + templateType + ".simplifiedUi", false)) {
             String redirectUrl = "UiV2Main.indexGshSimplifiedUi?operation=UiV2Template.newTemplateSimplifiedUi&templateType=" 
                 + GrouperUtil.escapeUrlEncode(templateType);
@@ -1488,6 +1729,9 @@ public class UiV2Template {
       LOG.warn("Error in newTemplateHelper", e);
       return;
     } finally {
+      // nothing runs with the inputs this form was built from, so delete their uploads once it is drawn
+      GshTemplateFileUpload.deleteUploads(GrouperRequestContainer.retrieveFromRequestOrCreate()
+          .getGroupStemTemplateContainer().getGuiGshTemplateConfig());
       if (startedSession) {
         GrouperSession.stopQuietly(grouperSession);
       }

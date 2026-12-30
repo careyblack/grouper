@@ -34,7 +34,7 @@
                             </label>
                           </td>
                         </c:if>
-                        <td>${attributeAssignAction.name}</td>
+                        <td>${grouper:escapeHtml(attributeAssignAction.name)}</td>
                         <td>
                           <div class="btn-group">
                           	<button type="button" data-toggle="dropdown" aria-label="${textContainer.text['ariaLabelGuiMoreAttributeActionActions']}" class="btn btn-mini dropdown-toggle" aria-haspopup="true" aria-expanded="false" onclick="$('#attribute-more-options${i}').is(':visible') === true ? $(this).attr('aria-expanded','false') : $(this).attr('aria-expanded',function(index, currentValue) { $('#attribute-more-options${i} li').first().focus();return true;});">
@@ -46,9 +46,9 @@
                               	 		onclick="return handleGuiV2LinkClick(event, 'operation=UiV2AttributeDefAction.editAttributeDefAction&attributeDefActionId=${attributeAssignAction.id}&attributeDefId=${attributeAssignAction.attributeDefId}'); return false;">
                               		${textContainer.text['attributeDefEditAttributeDefActionButton'] }</a>
                               	</li>                                	
-                                <li><a href="?operation=UiV2AttributeDefAction.deleteAttributeDefAction&attributeDefActionId=${attributeAssignAction.id}&attributeDefId=${attributeAssignAction.attributeDefId}"
-                                    onclick="return handleGuiV2LinkClick(event, 'operation=UiV2AttributeDefAction.deleteAttributeDefAction&attributeDefActionId=${attributeAssignAction.id}&attributeDefId=${attributeAssignAction.attributeDefId}'); return false;" class="actions-delete-attributeDefAction">
-                                  ${textContainer.text['attributeDefDeleteAttributeDefActionButton'] }</a></li>
+                                <li><button type="button" class="grouper-menuitem actions-delete-attributeDefAction"
+                                    onclick="ajax('../app/UiV2AttributeDefAction.deleteAttributeDefAction?attributeDefActionId=${grouper:escapeUrl(attributeAssignAction.id)}&attributeDefId=${grouper:escapeUrl(attributeAssignAction.attributeDefId)}'); return false;">
+                                  ${textContainer.text['attributeDefDeleteAttributeDefActionButton'] }</button></li>
                               </c:if>
                             </ul>
                           </div>

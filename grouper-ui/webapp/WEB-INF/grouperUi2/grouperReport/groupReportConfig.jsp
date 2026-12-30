@@ -48,7 +48,7 @@ ${grouper:titleFromKeyAndText('groupReportConfigPageTitle', grouperRequestContai
                 <tr>
                    <td style="white-space: nowrap;">
                     <a href="?operation=UiV2GrouperReport.viewAllReportInstancesForGroup&attributeAssignmentMarkerId=${guiReportConfig.reportConfigBean.attributeAssignmentMarkerId}&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}" onclick="return handleGuiV2LinkClick(event, 'operation=UiV2GrouperReport.viewAllReportInstancesForGroup&attributeAssignmentMarkerId=${guiReportConfig.reportConfigBean.attributeAssignmentMarkerId}&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}');">
-                    ${guiReportConfig.reportConfigBean.reportConfigName}</a>
+                    ${grouper:escapeHtml(guiReportConfig.reportConfigBean.reportConfigName)}</a>
                    </td>
                    <td style="white-space: nowrap;">
                      <c:choose>
@@ -92,9 +92,9 @@ ${grouper:titleFromKeyAndText('groupReportConfigPageTitle', grouperRequestContai
                    </td>
                    <td style="white-space: nowrap;">
                    
-                    ${guiReportConfig.reportConfigBean.reportConfigQuartzCron}
+                    ${grouper:escapeHtml(guiReportConfig.reportConfigBean.reportConfigQuartzCron)}
                     <br/>
-                    ${guiReportConfig.userFriendlyCron}
+                    ${grouper:escapeHtml(guiReportConfig.userFriendlyCron)}
                    </td>
                    <td>
                      <div class="btn-group">
@@ -123,13 +123,13 @@ ${grouper:titleFromKeyAndText('groupReportConfigPageTitle', grouperRequestContai
 
                              <c:if test="${grouperRequestContainer.grouperReportContainer.canWriteGrouperReports }">
                                <li class="divider"></li>
-                               <li><a href="#" onclick="if (confirm('${textContainer.textEscapeSingleDouble['grouperReportConfigConfirmDeleteReportConfig']}')) { ajax('../app/UiV2GrouperReport.deleteReportConfigForGroup?attributeAssignmentMarkerId=${grouper:escapeUrl(guiReportConfig.reportConfigBean.attributeAssignmentMarkerId)}&groupId=${grouper:escapeUrl(grouperRequestContainer.groupContainer.guiGroup.group.id)}'); } return false;">${textContainer.text['grouperReportConfigTableReportActionsDeleteReportConfig'] }</a></li>
+                               <li><button type="button" class="grouper-menuitem" onclick="if (confirm('${textContainer.textEscapeSingleDouble['grouperReportConfigConfirmDeleteReportConfig']}')) { ajax('../app/UiV2GrouperReport.deleteReportConfigForGroup?attributeAssignmentMarkerId=${grouper:escapeUrl(guiReportConfig.reportConfigBean.attributeAssignmentMarkerId)}&groupId=${grouper:escapeUrl(grouperRequestContainer.groupContainer.guiGroup.group.id)}'); } return false;">${textContainer.text['grouperReportConfigTableReportActionsDeleteReportConfig'] }</button></li>
                                <c:choose>
                                  <c:when test="${guiReportConfig.reportConfigBean.reportConfigEnabled}">
-                                   <li><a href="#" onclick="ajax('../app/UiV2GrouperReport.changeReportConfigStatusForGroup?newStatus=disable&attributeAssignmentMarkerId=${grouper:escapeUrl(guiReportConfig.reportConfigBean.attributeAssignmentMarkerId)}&groupId=${grouper:escapeUrl(grouperRequestContainer.groupContainer.guiGroup.group.id)}'); return false;">${textContainer.text['grouperReportConfigTableReportActionsDisbleReportConfig'] }</a></li>
+                                   <li><button type="button" class="grouper-menuitem" onclick="ajax('../app/UiV2GrouperReport.changeReportConfigStatusForGroup?newStatus=disable&attributeAssignmentMarkerId=${grouper:escapeUrl(guiReportConfig.reportConfigBean.attributeAssignmentMarkerId)}&groupId=${grouper:escapeUrl(grouperRequestContainer.groupContainer.guiGroup.group.id)}'); return false;">${textContainer.text['grouperReportConfigTableReportActionsDisbleReportConfig'] }</button></li>
                                  </c:when>
                                  <c:otherwise>
-                                   <li><a href="#" onclick="ajax('../app/UiV2GrouperReport.changeReportConfigStatusForGroup?newStatus=enable&attributeAssignmentMarkerId=${grouper:escapeUrl(guiReportConfig.reportConfigBean.attributeAssignmentMarkerId)}&groupId=${grouper:escapeUrl(grouperRequestContainer.groupContainer.guiGroup.group.id)}'); return false;">${textContainer.text['grouperReportConfigTableReportActionsEnableReportConfig'] }</a></li>
+                                   <li><button type="button" class="grouper-menuitem" onclick="ajax('../app/UiV2GrouperReport.changeReportConfigStatusForGroup?newStatus=enable&attributeAssignmentMarkerId=${grouper:escapeUrl(guiReportConfig.reportConfigBean.attributeAssignmentMarkerId)}&groupId=${grouper:escapeUrl(grouperRequestContainer.groupContainer.guiGroup.group.id)}'); return false;">${textContainer.text['grouperReportConfigTableReportActionsEnableReportConfig'] }</button></li>
                                  </c:otherwise>
                                </c:choose>
                              </c:if>

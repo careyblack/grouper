@@ -77,9 +77,11 @@ ${grouper:title('membershipTraceBreadcrumb')}
                     <br />
                     <input type="checkbox" name="showPITAudit" id="membership-timeline-show-pit-audit" ${grouperRequestContainer.membershipGuiContainer.traceMembershipTimelineShowPITAudit? 'value="true" checked="checked"' : 'value="false"'} />
                     <label for="membership-timeline-show-pit-audit">${textContainer.text['membershipTraceTimelineShowPITAudit']}</label>
-                    <br />
-                    <input type="checkbox" name="showProvisioningEvents" id="membership-timeline-show-provisioning-events" ${grouperRequestContainer.membershipGuiContainer.traceMembershipTimelineShowProvisioningEvents ? 'value="true" checked="checked"' : 'value="false"'} />
-                    <label for="membership-timeline-show-provisioning-events">${textContainer.text['membershipTraceTimelineShowProvisioningEvents']}</label>
+                    <c:if test="${grouperRequestContainer.provisioningContainer.provisioningEnabled}">
+                      <br />
+                      <input type="checkbox" name="showProvisioningEvents" id="membership-timeline-show-provisioning-events" ${grouperRequestContainer.membershipGuiContainer.traceMembershipTimelineShowProvisioningEvents ? 'value="true" checked="checked"' : 'value="false"'} />
+                      <label for="membership-timeline-show-provisioning-events">${textContainer.text['membershipTraceTimelineShowProvisioningEvents']}</label>
+                    </c:if>
 
                     <br /><br />
                     <input type="submit" class="btn" value="${textContainer.text['membershipTraceTimelineButton'] }" />
@@ -95,7 +97,7 @@ ${grouper:title('membershipTraceBreadcrumb')}
 
                 <c:choose>
                   <c:when test="${grouperRequestContainer.membershipGuiContainer.traceMembershipFromSubject}">
-                    <a href="?operation=UiV2Subject.viewSubject&subjectId=${grouperRequestContainer.subjectContainer.guiSubject.subject.id}&sourceId=${grouperRequestContainer.subjectContainer.guiSubject.subject.sourceId}" onclick="return handleGuiV2LinkClick(event, 'operation=UiV2Subject.viewSubject&subjectId=${grouperRequestContainer.subjectContainer.guiSubject.subject.id}&sourceId=${grouperRequestContainer.subjectContainer.guiSubject.subject.sourceId}');"
+                    <a href="?operation=UiV2Subject.viewSubject&subjectId=${grouper:escapeUrl(grouperRequestContainer.subjectContainer.guiSubject.subject.id)}&sourceId=${grouper:escapeUrl(grouperRequestContainer.subjectContainer.guiSubject.subject.sourceId)}" onclick="return handleGuiV2LinkClick(event, 'operation=UiV2Subject.viewSubject&subjectId=${grouper:escapeUrl(grouperRequestContainer.subjectContainer.guiSubject.subject.id)}&sourceId=${grouper:escapeUrl(grouperRequestContainer.subjectContainer.guiSubject.subject.sourceId)}');"
                        class="pull-right btn btn-primary btn-cancel">${textContainer.text['membershipTraceBackToSubjectButton']}</a>
                   </c:when>
                   <c:when test="${grouperRequestContainer.membershipGuiContainer.traceMembershipFromMembership}">

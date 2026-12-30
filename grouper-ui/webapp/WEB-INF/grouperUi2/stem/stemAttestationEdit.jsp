@@ -59,7 +59,7 @@
               for="grouperAttestationReportConfigurationId">${textContainer.text['attestationReportConfigurationLabel']}</label></strong></td>
           <td><select name="grouperAttestationReportConfigurationName" id="grouperAttestationReportConfigurationId" style="width: 25em">
             <c:forEach items="${grouperRequestContainer.attestationContainer.allReportConfigurationsOnFolder}" var="reportConfiguration">
-              <option value="${reportConfiguration.getAttributeAssignmentMarkerId()}" ${grouperRequestContainer.attestationContainer.editAttestationReportConfiguration != null && grouperRequestContainer.attestationContainer.editAttestationReportConfiguration.getAttributeAssignmentMarkerId() == reportConfiguration.getAttributeAssignmentMarkerId() ? 'selected="selected"' : ''}>${grouper:escapeHtml(reportConfiguration.getReportConfigName())}</option>
+              <option value="${reportConfiguration.attributeAssignmentMarkerId}" ${grouperRequestContainer.attestationContainer.editAttestationReportConfiguration != null && grouperRequestContainer.attestationContainer.editAttestationReportConfiguration.attributeAssignmentMarkerId == reportConfiguration.attributeAssignmentMarkerId ? 'selected="selected"' : ''}>${grouper:escapeHtml(reportConfiguration.reportConfigName)}</option>
             </c:forEach>
           </select> <br /> <span class="description">${textContainer.text['grouperAttestationReportConfigurationDescription']}</span>
           </td>
@@ -247,7 +247,7 @@
           value="${textContainer.text['grouperAttestationEditButtonSave'] }"
           onclick="ajax('../app/UiV2Attestation.editStemAttestationSave?stemId=${grouperRequestContainer.stemContainer.guiStem.stem.id}', {formIds: 'editStemAttestationFormId'}); return false;">
           &nbsp; <a class="btn btn-cancel" role="button"
-          onclick="return guiV2link('operation=UiV2Attestation.stemAttestation?stemId=${grouperRequestContainer.stemContainer.guiStem.stem.id}'); return false;">${textContainer.text['grouperAttestationEditButtonCancel'] }</a>
+          onclick="return guiV2link('operation=UiV2Attestation.stemAttestation&stemId=${grouperRequestContainer.stemContainer.guiStem.stem.id}'); return false;">${textContainer.text['grouperAttestationEditButtonCancel'] }</a>
         </td>
       </tr>
     </tbody>

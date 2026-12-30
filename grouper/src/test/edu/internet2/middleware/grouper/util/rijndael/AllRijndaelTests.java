@@ -36,6 +36,9 @@ public class AllRijndaelTests {
     TestSuite suite = new TestSuite(
         "Test for edu.internet2.middleware.grouper.util.rijndael");
     //$JUnit-BEGIN$
+    suite.addTestSuite(MorphCallersTest.class);
+    suite.addTestSuite(MorphKeysTest.class);
+    suite.addTestSuite(MorphStandaloneClientTest.class);
     suite.addTestSuite(MorphTest.class);
     //$JUnit-END$
     return suite;

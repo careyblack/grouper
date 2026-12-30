@@ -93,11 +93,10 @@
         <log4j.version>2.26.1</log4j.version>
         <junit.version>4.13.2</junit.version>
         
-        <!-- bcprov got a provider-only point release 1.85.2 (the CVE fix from GRP-7278);
-             bcpkix did NOT ship a 1.85.2 (Maven Central tops out at 1.85), so it stays at
-             1.85. A bcprov point release is a drop-in for 1.85, so this pairing is correct. -->
-        <bouncyCastle.version>1.85.2</bouncyCastle.version>
-        <bouncyCastlePkix.version>1.85</bouncyCastlePkix.version>
+        <!-- keep bcprov and bcpkix on the same release.  Check that both are on Maven Central first: a provider-only
+             point release (e.g. bcprov 1.85.2) does not have a matching bcpkix -->
+        <bouncyCastle.version>1.87</bouncyCastle.version>
+        <bouncyCastlePkix.version>1.87</bouncyCastlePkix.version>
         <c3p0.version>0.14.1</c3p0.version>
         <c3p0.oracle.thin.extras.version>0.9.5</c3p0.oracle.thin.extras.version>
         <!-- must track the mchange-commons-java version that c3p0 depends on -->
@@ -105,13 +104,20 @@
         <cglib.version>3.3.0</cglib.version>
         <felix.version>7.0.5</felix.version>
         <jamon.version>2.82</jamon.version>
-        <jsch.version>0.2.25</jsch.version>
+        <jsch.version>2.28.9</jsch.version>
         <xstream.version>1.4.21</xstream.version>
         <commons.vfs2.version>2.10.0</commons.vfs2.version>
         <commons.jexl.version>2.1.1</commons.jexl.version>
         <commons.jexl3.version>3.6.1</commons.jexl3.version>
         <commons.beanutils.version>1.11.0</commons.beanutils.version>
         <commons.cli.version>1.11.0</commons.cli.version>
+        <!-- GRP-7642: held back at 1.20.0.  1.23.0 (GRP-7623) made STRICT base64 decoding also require exactly
+             76-char lines with LF (CODEC-348), and Shibboleth Base64Support (used by pac4j/OpenSAML) decodes the
+             posted SAMLResponse in STRICT mode, so SAML SSO fails with "Invalid line separator or line length" for
+             IdPs that wrap differently.  1.22.x does not have that check but adds CVE-2026-124077, so 1.20.0 is used.
+             1.20.0 still has CVE-2026-119078 (Blake3), which Grouper does not use.  Do not upgrade until a
+             commons-codec release relaxes the STRICT line check (or Shibboleth stops using STRICT), then retest
+             pac4j SAML login. -->
         <commons.codec.version>1.20.0</commons.codec.version>
         <commons.collections.version>3.2.2</commons.collections.version>
         <commons.digester.version>2.1</commons.digester.version>
@@ -119,7 +125,7 @@
         <commons.discovery.version>0.5</commons.discovery.version>
         <commons.exec.version>1.6.0</commons.exec.version>
         <commons.io.version>2.21.0</commons.io.version>
-        <commons.lang3.version>3.20.0</commons.lang3.version>
+        <commons.lang3.version>3.22.0</commons.lang3.version>
         <commons.logging.version>1.3.5</commons.logging.version>
         <commons.math.version>1.2</commons.math.version>
         <commons.pool.version>1.6</commons.pool.version>
@@ -133,8 +139,9 @@
         <joda.time.version>2.14.0</joda.time.version>
         <jug.version>1.1.2</jug.version>
         <java.jwt.version>3.19.4</java.jwt.version><!-- newer major version available -->
-        <ant.version>1.10.15</ant.version>
-        <bsh.version>2.0b5</bsh.version>
+        <ant.version>1.10.18</ant.version>
+        <!-- GRP-7631: org.apache-extras.beanshell 2.0b6 for CVE-2016-2510, org.beanshell stopped at 2.0b5 -->
+        <bsh.version>2.0b6</bsh.version>
         <hibernate.core.version>5.6.15.Final</hibernate.core.version>
         <hibernate.ehcache.version>5.6.15.Final</hibernate.ehcache.version>
         <ehcache.version>2.6.11</ehcache.version>
@@ -154,7 +161,7 @@
         <groovyall.version>2.5.23</groovyall.version><!-- newer major version available -->
         <jline.version>2.14.6</jline.version>
         <p6spy.version>3.9.1</p6spy.version>
-        <postgresql.version>42.7.13</postgresql.version>
+        <postgresql.version>42.7.15</postgresql.version>
         <mysql.connector.java.version>9.5.0</mysql.connector.java.version>
         <ldaptive.version>2.5.1</ldaptive.version>
         <unboundid.version>6.0.11</unboundid.version><!-- major upgrade available -->
@@ -168,18 +175,26 @@
         <httpcore>4.4.16</httpcore>
         <httpmime>4.5.14</httpmime>
         <qpid-jms-client.version>0.61.0</qpid-jms-client.version><!-- newer major version available -->
+        <!-- GRP-7620: proton-j comes in transitively from qpid-jms-client (0.33.10), pinned for security.  qpid-jms-client
+             0.61.0 accepts proton-j [0.33.2,0.40.0).  Keep in sync with proton-j.version in the grouper-container poms -->
+        <proton-j.version>0.35.0</proton-j.version>
+        <!-- GRP-7635: asm comes in transitively from cglib (7.1), pinned for security.  Keep in sync with asm.version in the
+             grouper-container poms -->
+        <asm.version>9.11.1</asm.version>
+        <!-- GRP-7724: json-smart and accessors-smart come in transitively from oauth2-oidc-sdk, pinned for security.
+             Keep in sync with json-smart.version in the grouper-container poms -->
+        <json-smart.version>2.6.1</json-smart.version>
         <amqp-client.version>5.37.0</amqp-client.version>
         
-        <jackson.version>2.22.3</jackson.version>
-        <netty.version>4.2.19.Final</netty.version>
+        <jackson.version>2.23.1</jackson.version>
+        <netty.version>4.2.22.Final</netty.version>
         <jsoup.version>1.23.2</jsoup.version>
         <java-ipv6.version>0.17</java-ipv6.version>
         
         <!-- grouper-ui -->
         <csrfguard.version>4.1.4</csrfguard.version><!-- 4.5.0+ gives more CSRF errors -->
-        <commons.fileupload.version>1.6.0</commons.fileupload.version>
         <jstl.version>1.2.2</jstl.version>
-        <taglibs.standard.version>1.1.2</taglibs.standard.version>
+        <taglibs.standard.version>1.2.5</taglibs.standard.version>
         <jsp.version>2.3.3</jsp.version>
         <xercesimpl.version>2.12.2</xercesimpl.version>
         <nimbus.oauth2.oidc.sdk>11.30.1</nimbus.oauth2.oidc.sdk>
@@ -188,8 +203,13 @@
         <oro.version>2.0.8</oro.version>
         <dbcp.version>1.4</dbcp.version>
         
-        <pac4j.version>6.3.1</pac4j.version>
-        <javaee-pac4j.version>8.0.1</javaee-pac4j.version>
+        <pac4j.version>6.5.9</pac4j.version>
+        <!-- keep on the release that is built for pac4j.version -->
+        <javaee-pac4j.version>8.0.4</javaee-pac4j.version>
+        <!-- GRP-7726: transitive from pac4j-saml and opensaml, used by the authentication plugin.  These need to match: use the
+             httpcore.version from the httpclient5-parent pom -->
+        <httpclient5.version>5.6.4</httpclient5.version>
+        <httpcore5.version>5.4.3</httpcore5.version>
         <slf4j2.version>2.0.17</slf4j2.version>
     </properties>
 
@@ -437,11 +457,6 @@
                 <version>${commons.exec.version}</version>
             </dependency>
             <dependency>
-                <groupId>commons-fileupload</groupId>
-                <artifactId>commons-fileupload</artifactId>
-                <version>${commons.fileupload.version}</version>
-            </dependency>
-            <dependency>
               <groupId>org.apache.httpcomponents</groupId>
               <artifactId>httpmime</artifactId>
               <version>${httpmime}</version>
@@ -491,10 +506,23 @@
                 <artifactId>javax.servlet.jsp.jstl-api</artifactId>
                 <version>${jstl.version}</version>
             </dependency>
+            <!-- GRP-7714: replaces taglibs:standard.  jstlel has the org.apache.taglibs.standard.tag.el classes, which the
+                 grouper message and param tags use.  The spec classes come from javax.servlet.jsp.jstl-api -->
             <dependency>
-                <groupId>taglibs</groupId>
-                <artifactId>standard</artifactId>
+                <groupId>org.apache.taglibs</groupId>
+                <artifactId>taglibs-standard-impl</artifactId>
                 <version>${taglibs.standard.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.taglibs</groupId>
+                <artifactId>taglibs-standard-jstlel</artifactId>
+                <version>${taglibs.standard.version}</version>
+                <exclusions>
+                    <exclusion>
+                        <groupId>org.apache.taglibs</groupId>
+                        <artifactId>taglibs-standard-spec</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
             <dependency>
               <groupId>com.auth0</groupId>
@@ -577,7 +605,7 @@
                 <version>${commons.jexl3.version}</version>
             </dependency>
             <dependency>
-                <groupId>org.beanshell</groupId>
+                <groupId>org.apache-extras.beanshell</groupId>
                 <artifactId>bsh</artifactId>
                 <version>${bsh.version}</version>
             </dependency>
@@ -820,6 +848,54 @@
               <groupId>org.apache.qpid</groupId>
               <artifactId>qpid-jms-client</artifactId>
               <version>${qpid-jms-client.version}</version>
+            </dependency>
+
+            <!-- GRP-7620: transitive from qpid-jms-client, pinned for security (CVE-2026-66274 and others) -->
+            <dependency>
+              <groupId>org.apache.qpid</groupId>
+              <artifactId>proton-j</artifactId>
+              <version>${proton-j.version}</version>
+            </dependency>
+
+            <!-- GRP-7726: opensaml brings in httpcore5 5.2.5 and httpclient5-cache 5.3.1, pinned for security (CVE-2026-54399) and
+                 so they match httpclient5 -->
+            <dependency>
+              <groupId>org.apache.httpcomponents.client5</groupId>
+              <artifactId>httpclient5</artifactId>
+              <version>${httpclient5.version}</version>
+            </dependency>
+            <dependency>
+              <groupId>org.apache.httpcomponents.client5</groupId>
+              <artifactId>httpclient5-cache</artifactId>
+              <version>${httpclient5.version}</version>
+            </dependency>
+            <dependency>
+              <groupId>org.apache.httpcomponents.core5</groupId>
+              <artifactId>httpcore5</artifactId>
+              <version>${httpcore5.version}</version>
+            </dependency>
+            <dependency>
+              <groupId>org.apache.httpcomponents.core5</groupId>
+              <artifactId>httpcore5-h2</artifactId>
+              <version>${httpcore5.version}</version>
+            </dependency>
+
+            <!-- GRP-7635: transitive from cglib 3.3.0 (asm 7.1), pinned for security (CVE-2026-110257 and others) -->
+            <dependency>
+              <groupId>org.ow2.asm</groupId>
+              <artifactId>asm</artifactId>
+              <version>${asm.version}</version>
+            </dependency>
+            <!-- GRP-7724: transitive from oauth2-oidc-sdk, pinned for security (CVE-2026-113602) -->
+            <dependency>
+              <groupId>net.minidev</groupId>
+              <artifactId>json-smart</artifactId>
+              <version>${json-smart.version}</version>
+            </dependency>
+            <dependency>
+              <groupId>net.minidev</groupId>
+              <artifactId>accessors-smart</artifactId>
+              <version>${json-smart.version}</version>
             </dependency>
             
             <dependency>

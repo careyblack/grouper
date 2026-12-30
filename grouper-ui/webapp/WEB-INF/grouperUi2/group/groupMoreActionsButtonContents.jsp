@@ -5,8 +5,9 @@
                     <c:if test="${grouperRequestContainer.groupContainer.canUpdate && grouperRequestContainer.groupContainer.showAddMember}">
 
                       <button type="button" id="show-add-block" onclick="showHideMemberAddBlock()" 
-                      	class="btn btn-medium btn-primary btn-block">
-                      		<i aria-hidden="true" class="fa fa-plus"></i> ${textContainer.text['groupViewMoreActionsAddMembers'] }
+                      	class="btn btn-medium btn-primary btn-block" aria-expanded="false" aria-controls="add-block-container">
+                      		<span class="show-add-block-show-label"><i aria-hidden="true" class="fa fa-plus"></i> ${textContainer.text['groupViewMoreActionsAddMembers'] }</span>
+                      		<span class="show-add-block-hide-label hide">${textContainer.text['groupViewMoreActionsHideAddMembers'] }</span>
                       </button>
 
                     </c:if>
@@ -54,7 +55,7 @@
                         <li><a href="javascript:void(0)" onclick="return guiV2link('operation=UiV2Visualization.groupView&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
                           >${textContainer.text['visualization.title'] }</a></li>
 
-                        <c:if test="${ (grouperRequestContainer.groupContainer.canAdmin) || (grouperRequestContainer.groupStemTemplateContainer.templatesToShowInMoreActions.size() > 0 || grouperRequestContainer.groupStemTemplateContainer.customGshTemplates.size() > 0)}">
+                        <c:if test="${ (grouperRequestContainer.groupContainer.canAdmin) || (!empty grouperRequestContainer.groupStemTemplateContainer.templatesToShowInMoreActions || !empty grouperRequestContainer.groupStemTemplateContainer.customGshTemplates)}">
 
                           <li class="dropdown-item disabled grouper-menu-subheader">${textContainer.text['groupViewMoreActionsTemplates']}</li>
 

@@ -115,7 +115,8 @@
         <dependency>
             <groupId>com.nimbusds</groupId>
             <artifactId>oauth2-oidc-sdk</artifactId>
-            <version>11.25</version>
+            <!-- GRP-7726: use the version pac4j-oidc needs.  Keep in sync with nimbus.oauth2.oidc.sdk in grouper-ext-auth/pom.xml -->
+            <version>11.38.2</version>
         </dependency>
 
         <dependency>
@@ -128,7 +129,8 @@
         <dependency>
             <groupId>org.apache.tomcat</groupId>
             <artifactId>tomcat-catalina</artifactId>
-            <version>9.0.111</version>
+            <!-- only used to compile, not shipped.  Keep in sync with TOMCAT_VERSION in the grouper container Dockerfile -->
+            <version>9.0.125</version>
             <scope>provided</scope>
         </dependency>
         <dependency>

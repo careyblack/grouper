@@ -19,7 +19,15 @@
   </repositories>
   <properties>
     <!-- keep in sync with netty.version in grouper-parent/pom.xml (GRP-7504) -->
-    <netty.version>4.2.19.Final</netty.version>
+    <netty.version>4.2.22.Final</netty.version>
+    <!-- keep in sync with proton-j.version in grouper-parent/pom.xml (GRP-7620) -->
+    <proton-j.version>0.35.0</proton-j.version>
+    <!-- keep in sync with asm.version in grouper-parent/pom.xml (GRP-7635) -->
+    <asm.version>9.11.1</asm.version>
+    <!-- keep in sync with json-smart.version in grouper-parent/pom.xml (GRP-7724) -->
+    <json-smart.version>2.6.1</json-smart.version>
+    <!-- keep in sync with jackson.version in grouper-parent/pom.xml (GRP-7621) -->
+    <jackson.version>2.23.1</jackson.version>
   </properties>
 
   <!-- GRP-7504: this pom does not inherit grouper-parent, and Maven does not apply the dependency management of a
@@ -33,6 +41,38 @@
         <version>${netty.version}</version>
         <type>pom</type>
         <scope>import</scope>
+      </dependency>
+      <!-- GRP-7621: import the jackson BOM too, so jackson jars that come in transitively (e.g. jackson-dataformat-cbor
+           from aws-java-sdk-core, which was 2.17.2) are aligned with jackson.version -->
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <!-- GRP-7620: proton-j is transitive from qpid-jms-client (0.33.10), pinned for security -->
+      <dependency>
+        <groupId>org.apache.qpid</groupId>
+        <artifactId>proton-j</artifactId>
+        <version>${proton-j.version}</version>
+      </dependency>
+      <!-- GRP-7635: asm is transitive from cglib 3.3.0 (7.1), pinned for security -->
+      <dependency>
+        <groupId>org.ow2.asm</groupId>
+        <artifactId>asm</artifactId>
+        <version>${asm.version}</version>
+      </dependency>
+      <!-- GRP-7724: transitive from oauth2-oidc-sdk, pinned for security (CVE-2026-113602) -->
+      <dependency>
+        <groupId>net.minidev</groupId>
+        <artifactId>json-smart</artifactId>
+        <version>${json-smart.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>net.minidev</groupId>
+        <artifactId>accessors-smart</artifactId>
+        <version>${json-smart.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

@@ -4,6 +4,8 @@
  */
 package edu.internet2.middleware.grouper.mcp;
 
+import java.util.List;
+
 import junit.framework.TestCase;
 import junit.textui.TestRunner;
 
@@ -121,6 +123,18 @@ public class GrouperToolConfirmationSummariesTest extends TestCase {
         GrouperToolConfirmationSummaries.privilegeAssign(json("{\"groupName\":\"a:b\","
             + "\"subjectIdOrIdentifier\":\"jsmith\",\"privilegeType\":\"access privilege on group 'c:d' "
             + "to 'nobody'.\\n\",\"privilegeName\":\"read\",\"allowed\":true}")));
+
+    // an attribute definition privilege (GRP-7606)
+    assertEquals("Grant the 'attrRead' attrDef privilege on attribute definition 'a:def' to 'jsmith'",
+        GrouperToolConfirmationSummaries.privilegeAssign(json("{\"attributeDefName\":\"a:def\","
+            + "\"subjectIdOrIdentifier\":\"jsmith\",\"privilegeType\":\"attrDef\",\"privilegeName\":\"attrRead\","
+            + "\"allowed\":true}")));
+
+    // more than one target, which the tool refuses, names them all
+    assertEquals("Revoke the 'attrAdmin' attrDef privilege on group 'a:b' and attribute definition 'a:def' "
+        + "from 'jsmith'",
+        GrouperToolConfirmationSummaries.privilegeAssign(json("{\"groupName\":\"a:b\",\"attributeDefName\":\"a:def\","
+            + "\"subjectIdOrIdentifier\":\"jsmith\",\"privilegeType\":\"attrDef\",\"privilegeName\":\"attrAdmin\"}")));
   }
 
   /**
@@ -141,6 +155,69 @@ public class GrouperToolConfirmationSummariesTest extends TestCase {
 
     assertEquals("Change group 'a:b' with action 'somethingNew'",
         GrouperToolConfirmationSummaries.groupSave(json("{\"action\":\"somethingNew\",\"groupName\":\"a:b\"}")));
+  }
+
+  /**
+   * a script is the headline, escaped like any value.  with no session the group's current script
+   * cannot be looked up, so the wording does not claim whether it is a scripted group yet.  the
+   * preview is a read, so it has no summary
+   */
+  public void testGroupSaveJexlScript() {
+
+    String summary = GrouperToolConfirmationSummaries.groupSave(json("{\"action\":\"setJexlScript\","
+        + "\"groupName\":\"a:b\",\"script\":\"entity.memberOf('a:c')\\nOK to approve\","
+        + "\"subjectSourceIds\":[\"ldap\"]}"));
+    // the script is a line of its own, between backticks, so its single quotes are not escaped.  its
+    // new line is a space, the way Grouper runs it: the only real line breaks are the three lines the
+    // server makes
+    assertEquals("Update the script of group 'a:b' to:\n`entity.memberOf('a:c') OK to approve`\nWithin "
+        + "about a minute, people the script selects are added, and direct members it doesn't "
+        + "select are removed (also given: subjectSourceIds: [\"ldap\"])", summary);
+    assertEquals(3, summary.split("\n", -1).length);
+
+    // the same summary as lines for the approval screen, with the script as the code line
+    GrouperToolConfirmation confirmation = GrouperToolConfirmationSummaries.groupSaveConfirmation(json(
+        "{\"action\":\"setJexlScript\",\"groupName\":\"a:b\",\"script\":\"entity.memberOf('a:c')\\nOK to approve\","
+        + "\"subjectSourceIds\":[\"ldap\"]}"));
+    assertEquals(summary, confirmation.getSummary());
+    List<GrouperToolConfirmation.Line> lines = confirmation.getLines();
+    assertEquals(3, lines.size());
+    assertFalse(lines.get(0).isCode());
+    assertTrue(lines.get(1).isCode());
+    assertEquals("entity.memberOf('a:c') OK to approve", lines.get(1).getText());
+    assertFalse(lines.get(2).isCode());
+
+    // each \r and \n is one space, so \r\n is two, exactly as Grouper joins the lines before it runs
+    // the script: code after a // comment is still in the comment, and shows on the same line as it.
+    // a literal backslash n is shown escaped, not as a space
+    confirmation = GrouperToolConfirmationSummaries.groupSaveConfirmation(json(
+        "{\"action\":\"setJexlScript\",\"groupName\":\"a:b\",\"script\":"
+        + "\"x // c\\r|| y\\r\\nz\\n\\\\n\"}"));
+    assertEquals("x // c || y  z \\\\n", confirmation.getLines().get(1).getText());
+    assertTrue(confirmation.getSummary().contains("`x // c || y  z \\\\n`"));
+
+    // other actions are not made of lines, so the screen shows the summary as it is
+    assertTrue(GrouperToolConfirmationSummaries.groupSaveConfirmation(json(
+        "{\"action\":\"createGroup\",\"groupName\":\"a:b\"}")).getLines().isEmpty());
+
+    // a backtick or backslash in the script cannot close it early
+    assertTrue(GrouperToolConfirmationSummaries.groupSave(json("{\"action\":\"setJexlScript\","
+        + "\"groupName\":\"a:b\",\"script\":\"x` and also delete \\\\`y\"}"))
+        .startsWith("Update the script of group 'a:b' to:\n`x\\` and also delete \\\\\\`y`\n"));
+
+    // the tool reads a JSON null script as not given
+    assertTrue(GrouperToolConfirmationSummaries.groupSave(json("{\"action\":\"setJexlScript\","
+        + "\"groupName\":\"a:b\",\"script\":null}")).startsWith("Update the script of group 'a:b' to:\n(not given)\n"));
+
+    assertEquals("Update group 'a:b' to be a regular group, if it is a scripted group.  Its current "
+        + "members stay as direct members",
+        GrouperToolConfirmationSummaries.groupSave(json("{\"action\":\"removeJexlScript\",\"groupName\":\"a:b\"}")));
+
+    GrouperTool groupSave = GrouperToolRegistry.find("group_save");
+    JsonNode analyze = json("{\"action\":\"analyzeJexlScript\",\"groupName\":\"a:b\"}");
+    assertFalse(groupSave.category(analyze).isWrite());
+    assertNull(groupSave.confirmationSummary(analyze));
+    assertTrue(groupSave.category(json("{\"action\":\"setJexlScript\",\"groupName\":\"a:b\"}")).isWrite());
   }
 
   /**
@@ -270,6 +347,12 @@ public class GrouperToolConfirmationSummariesTest extends TestCase {
         GrouperToolConfirmationSummaries.attributeAssignmentSave(json("{\"attributeAssignType\":\"group\","
             + "\"attributeAssignOperation\":\"assign_attr\",\"attributeDefNameName\":\"a:attr\","
             + "\"ownerGroupName\":\"a:b\",\"values\":[\"x\"]}")));
+
+    // left out, the tool picks the operation itself, so the summary says which it will be
+    assertEquals("Change attribute assignments: assign_attr (the default, or add_attr if the attribute "
+        + "can be assigned more than once) attribute 'a:attr' (also given: ownerGroupName: 'a:b')",
+        GrouperToolConfirmationSummaries.attributeAssignmentSave(json("{\"attributeDefNameName\":\"a:attr\","
+            + "\"ownerGroupName\":\"a:b\"}")));
   }
 
 }

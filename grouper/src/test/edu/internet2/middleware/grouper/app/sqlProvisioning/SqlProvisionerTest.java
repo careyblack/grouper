@@ -1,5 +1,7 @@
 package edu.internet2.middleware.grouper.app.sqlProvisioning;
 
+import edu.internet2.middleware.grouper.StemFinder;
+import edu.internet2.middleware.grouper.attr.assign.AttributeAssign;
 import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -45,6 +47,7 @@ import edu.internet2.middleware.grouper.app.provisioning.ProvisioningEntity;
 import edu.internet2.middleware.grouper.app.provisioning.ProvisioningEntityWrapper;
 import edu.internet2.middleware.grouper.app.provisioning.ProvisioningGroup;
 import edu.internet2.middleware.grouper.app.provisioning.ProvisioningGroupWrapper;
+import edu.internet2.middleware.grouper.app.provisioning.ProvisioningMembership;
 import edu.internet2.middleware.grouper.app.provisioning.ProvisioningMembershipWrapper;
 import edu.internet2.middleware.grouper.app.provisioning.ProvisioningObjectChange;
 import edu.internet2.middleware.grouper.app.provisioning.ProvisioningObjectChangeAction;
@@ -150,7 +153,7 @@ public class SqlProvisionerTest extends GrouperProvisioningBaseTest {
 
     GrouperStartup.startup();
     // testSimpleGroupLdapPa
-    TestRunner.run(new SqlProvisionerTest("testFullSyncFailsIfFullSyncAlreadyRunning"));
+    TestRunner.run(new SqlProvisionerTest("testSimpleGroupLdapPaDuplicateTargetEntityMatchingError"));
 //    TestRunner.run(new SqlProvisionerTest("testSimpleGroupLdapPa"));
     
   }
@@ -1338,13 +1341,129 @@ public class SqlProvisionerTest extends GrouperProvisioningBaseTest {
       assertEquals(new Integer(0), new GcDbAccess().connectionName("grouper").sql("select count(1) from testgrouper_prov_group").select(int.class));
       assertEquals(new Integer(0), new GcDbAccess().connectionName("grouper").sql("select count(1) from testgrouper_prov_entity").select(int.class));
       assertEquals(new Integer(0), new GcDbAccess().connectionName("grouper").sql("select count(1) from testgrouper_prov_mship2").select(int.class));
-      
-      
+
+
     } finally {
     }
-    
+
   }
-  
+
+  /**
+   * GRP-7561: when the incremental retrieves memberships for a group (or member) being recalculated, a group/member
+   * pair that the recalc already covers is skipped.  the memberships returned must be the same as without the pairs,
+   * each returned once, and a membership removed in grouper must not come back
+   */
+  public void testIncrementalRetrieveMembershipsSkipsPairsCoveredByRecalc() {
+
+    GrouperStartup.startup();
+
+    SqlProvisionerTestUtils.configureSqlProvisioner(new SqlProvisionerTestConfigInput()
+        .assignEntityDeleteType("deleteEntitiesIfNotExistInGrouper")
+        .assignGroupDeleteType("deleteGroupsIfNotExistInGrouper")
+        .assignMembershipDeleteType("deleteMembershipsIfNotExistInGrouper")
+        .assignGroupTableName("testgrouper_prov_group")
+        .assignGroupTableIdColumn("uuid")
+        .assignEntityTableName("testgrouper_prov_entity")
+        .assignEntityTableIdColumn("uuid")
+        .assignMembershipTableName("testgrouper_prov_mship2")
+        .assignMembershipTableIdColumn("uuid")
+        .assignMembershipGroupForeignKeyColumn("group_uuid")
+        .assignMembershipEntityForeignKeyColumn("entity_uuid")
+        .assignHasTargetEntityLink(true)
+        .assignHasTargetGroupLink(true)
+        .assignEntityAttributeCount(5)
+        .assignGroupAttributeCount(4)
+        .assignMembershipAttributeCount(3)
+        );
+
+    GrouperSession grouperSession = GrouperSession.startRootSession();
+
+    Stem stem = new StemSave(grouperSession).assignName("test").save();
+
+    Group testGroup = new GroupSave(grouperSession).assignName("test:testGroup").save();
+    Group testGroup2 = new GroupSave(grouperSession).assignName("test:testGroup2").save();
+
+    testGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ1, false);
+
+    testGroup2.addMember(SubjectTestHelper.SUBJ2, false);
+    testGroup2.addMember(SubjectTestHelper.SUBJ3, false);
+
+    final GrouperProvisioningAttributeValue attributeValue = new GrouperProvisioningAttributeValue();
+    attributeValue.setDirectAssignment(true);
+    attributeValue.setDoProvision("sqlProvTest");
+    attributeValue.setTargetName("sqlProvTest");
+    attributeValue.setStemScopeString("sub");
+
+    GrouperProvisioningService.saveOrUpdateProvisioningAttributes(attributeValue, stem);
+
+    incrementalProvision();
+    fullProvision();
+
+    assertEquals(new Integer(4), new GcDbAccess().connectionName("grouper").sql("select count(1) from testgrouper_prov_mship2").select(int.class));
+
+    GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+
+    String groupId = testGroup.getId();
+    String groupId2 = testGroup2.getId();
+    String memberId0 = MemberFinder.findBySubject(grouperSession, SubjectTestHelper.SUBJ0, true).getId();
+    String memberId1 = MemberFinder.findBySubject(grouperSession, SubjectTestHelper.SUBJ1, true).getId();
+    String memberId2 = MemberFinder.findBySubject(grouperSession, SubjectTestHelper.SUBJ2, true).getId();
+
+    // group recalc alone
+    List<ProvisioningMembership> groupOnly = grouperProvisioner.retrieveGrouperDao().retrieveMemberships(
+        false, GrouperUtil.toSet(groupId), null, null);
+    assertEquals(2, groupOnly.size());
+
+    // group recalc plus pairs for its existing memberships (as an LDAP recalc has), plus a pair in another group
+    Set<MultiKey> pairs = new HashSet<MultiKey>();
+    pairs.add(new MultiKey(groupId, memberId0));
+    pairs.add(new MultiKey(groupId, memberId1));
+    pairs.add(new MultiKey(groupId2, memberId2));
+    List<ProvisioningMembership> groupAndPairs = grouperProvisioner.retrieveGrouperDao().retrieveMemberships(
+        false, GrouperUtil.toSet(groupId), null, pairs);
+
+    // each membership once: the group's two, plus the pair in the other group
+    assertEquals(3, groupAndPairs.size());
+    Set<String> groupAndPairsIds = new HashSet<String>();
+    Set<MultiKey> groupAndPairsKeys = new HashSet<MultiKey>();
+    for (ProvisioningMembership provisioningMembership : groupAndPairs) {
+      groupAndPairsIds.add(provisioningMembership.getId());
+      groupAndPairsKeys.add(new MultiKey(provisioningMembership.getProvisioningGroupId(), provisioningMembership.getProvisioningEntityId()));
+    }
+    assertEquals(3, groupAndPairsIds.size());
+    for (ProvisioningMembership provisioningMembership : groupOnly) {
+      assertTrue(groupAndPairsIds.contains(provisioningMembership.getId()));
+    }
+    assertTrue(groupAndPairsKeys.contains(new MultiKey(groupId2, memberId2)));
+
+    // member recalc plus a pair for that member and a pair for another member
+    Set<MultiKey> memberPairs = new HashSet<MultiKey>();
+    memberPairs.add(new MultiKey(groupId2, memberId2));
+    memberPairs.add(new MultiKey(groupId, memberId0));
+    List<ProvisioningMembership> memberAndPairs = grouperProvisioner.retrieveGrouperDao().retrieveMemberships(
+        false, null, GrouperUtil.toSet(memberId2), memberPairs);
+    assertEquals(2, memberAndPairs.size());
+
+    // remove a member in grouper: the stale pair must not bring the membership back with the group recalc
+    testGroup.deleteMember(SubjectTestHelper.SUBJ1);
+    incrementalProvision();
+
+    List<ProvisioningMembership> afterRemove = grouperProvisioner.retrieveGrouperDao().retrieveMemberships(
+        false, GrouperUtil.toSet(groupId), null, pairs);
+    Set<MultiKey> afterRemoveKeys = new HashSet<MultiKey>();
+    for (ProvisioningMembership provisioningMembership : afterRemove) {
+      afterRemoveKeys.add(new MultiKey(provisioningMembership.getProvisioningGroupId(), provisioningMembership.getProvisioningEntityId()));
+    }
+    assertEquals(2, afterRemove.size());
+    assertTrue(afterRemoveKeys.contains(new MultiKey(groupId, memberId0)));
+    assertFalse(afterRemoveKeys.contains(new MultiKey(groupId, memberId1)));
+    assertTrue(afterRemoveKeys.contains(new MultiKey(groupId2, memberId2)));
+
+    // and the target no longer has it
+    assertEquals(new Integer(3), new GcDbAccess().connectionName("grouper").sql("select count(1) from testgrouper_prov_mship2").select(int.class));
+  }
+
   /**
    * just do a simple full sync of groups and memberships
    */
@@ -5389,6 +5508,14 @@ public class SqlProvisionerTest extends GrouperProvisioningBaseTest {
     assertTrue(GrouperUtil.intValue(grouperProvisioner.getDebugMap().get("skippedEventsDueToFullSync"), 0) > 0);
     assertEquals(0, GrouperUtil.intValue(grouperProvisioner.getDebugMap().get("messageCountForProvisioner"), 0));
     
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.errorHandlingShow").value("true").store();
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.errorHandlingMatchingValidationIsAnError").value("false").store();
+
+    hib3GrouperLoaderLog = incrementalProvision(defaultConfigId(), true, true, true);
+    assertEquals("SUCCESS", hib3GrouperLoaderLog.getStatus());
+
+    grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+    assertEquals(0, GrouperUtil.intValue(grouperProvisioner.getDebugMap().get("addErrorsToQueue"), 0));
     
 //    hib3GrouperLoaderLog = incrementalProvision();
 //    assertEquals("SUCCESS", hib3GrouperLoaderLog.getStatus());
@@ -5399,6 +5526,650 @@ public class SqlProvisionerTest extends GrouperProvisioningBaseTest {
 //    assertEquals(0, GrouperUtil.intValue(grouperProvisioner.getDebugMap().get("messageCountForProvisioner"), 0));
     
   
+  }
+
+  /**
+   * GRP-7664: an entity whose matching id matches two target entities gets a MAT error in the full sync.  The
+   * incremental retries the error and must keep it, not clear it and link one of the two target entities
+   */
+  public void testSimpleGroupLdapPaDuplicateTargetEntityMatchingError() {
+    
+    configureLdapPaTestCase();
+
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.scoreConvertToFullSyncThreshold").value("200").store();
+
+    fullProvision();
+    incrementalProvision();
+
+    Stem stem = new StemSave(this.grouperSession).assignName("test").save();
+    
+    Group testGroup = new GroupSave(this.grouperSession).assignName("test:testGroup").save();
+    
+    testGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ1, false);
+    
+    Member member0 = MemberFinder.findBySubject(this.grouperSession, SubjectTestHelper.SUBJ0, true);
+    Member member1 = MemberFinder.findBySubject(this.grouperSession, SubjectTestHelper.SUBJ1, true);
+    
+    final GrouperProvisioningAttributeValue attributeValue = new GrouperProvisioningAttributeValue();
+    attributeValue.setDirectAssignment(true);
+    attributeValue.setDoProvision("sqlProvTest");
+    attributeValue.setTargetName("sqlProvTest");
+    attributeValue.setStemScopeString("sub");
+  
+    GrouperProvisioningService.saveOrUpdateProvisioningAttributes(attributeValue, stem);
+  
+    // add some entities
+    for (int i=0;i<10;i++) {
+      String uuid = GrouperUuid.getUuid();
+      String dn = "dn_test.subject." + i;
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_entity (entity_uuid) values (?)").addBindVar(uuid).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("dn").addBindVar(dn).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("employeeId").addBindVar("test.subject." + i).executeSql();
+    }
+    
+    // test.subject.0 is in the target twice
+    {
+      String uuid = GrouperUuid.getUuid();
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_entity (entity_uuid) values (?)").addBindVar(uuid).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("dn").addBindVar("dn_test.subject.0_duplicate").executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("employeeId").addBindVar("test.subject.0").executeSql();
+    }
+    
+    fullProvision("sqlProvTest", true);
+    
+    GcGrouperSync gcGrouperSync = GcGrouperSyncDao.retrieveByProvisionerName(null, "sqlProvTest");
+    {
+      GcGrouperSyncMember gcGrouperSyncMember0 = gcGrouperSync.getGcGrouperSyncMemberDao().memberRetrieveByMemberId(member0.getId());
+      assertEquals(GcGrouperSyncErrorCode.MAT, gcGrouperSyncMember0.getErrorCode());
+      assertTrue(gcGrouperSyncMember0.getErrorMessage(), gcGrouperSyncMember0.getErrorMessage().contains("matches 2 target entities"));
+      GcGrouperSyncMember gcGrouperSyncMember1 = gcGrouperSync.getGcGrouperSyncMemberDao().memberRetrieveByMemberId(member1.getId());
+      assertNull(gcGrouperSyncMember1.getErrorCode());
+    }
+    
+    String memberSql = "select attribute_value from testgrouper_pro_ldap_group_attr where group_uuid = ? and attribute_name = 'member'";
+    
+    Set<String> membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+    assertEquals(GrouperUtil.toStringForLog(membersInTarget), 1, membersInTarget.size());
+    assertTrue(membersInTarget.contains("dn_test.subject.1"));
+
+    // this retries the error, which is still there
+    Hib3GrouperLoaderLog hib3GrouperLoaderLog = incrementalProvision(defaultConfigId(), true, true, true);
+    assertEquals("ERROR", hib3GrouperLoaderLog.getStatus());
+    
+    GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+    assertTrue(GrouperUtil.intValue(grouperProvisioner.getDebugMap().get("addErrorsToQueue"), 0) > 0);
+    assertTrue(GrouperUtil.intValue(grouperProvisioner.getDebugMap().get("retrieveEntitiesAmbiguousSearchValue"), 0) > 0);
+
+    gcGrouperSync = GcGrouperSyncDao.retrieveByProvisionerName(null, "sqlProvTest");
+    {
+      GcGrouperSyncMember gcGrouperSyncMember0 = gcGrouperSync.getGcGrouperSyncMemberDao().memberRetrieveByMemberId(member0.getId());
+      assertEquals(GcGrouperSyncErrorCode.MAT, gcGrouperSyncMember0.getErrorCode());
+    }
+
+    // neither target entity for test.subject.0 was linked and added to the group
+    membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+    assertEquals(GrouperUtil.toStringForLog(membersInTarget), 1, membersInTarget.size());
+    assertTrue(membersInTarget.contains("dn_test.subject.1"));
+    
+    // both target entities are still there
+    int duplicateCount = new GcDbAccess().sql("select count(1) from testgrouper_pro_dap_entity_attr where entity_attribute_name = 'employeeId' and entity_attribute_value = ?")
+        .addBindVar("test.subject.0").select(int.class);
+    assertEquals(2, duplicateCount);
+
+    // GRP-7664: the MAT error must not be sticky.  Remove the duplicate target entity, the next incremental retries
+    // the error, finds exactly one target entity, clears the error, links it, and adds it to the group
+    String duplicateUuid = new GcDbAccess().sql("select entity_uuid from testgrouper_pro_dap_entity_attr where entity_attribute_name = 'dn' and entity_attribute_value = ?")
+        .addBindVar("dn_test.subject.0_duplicate").select(String.class);
+    assertNotNull(duplicateUuid);
+    new GcDbAccess().sql("delete from testgrouper_pro_dap_entity_attr where entity_uuid = ?").addBindVar(duplicateUuid).executeSql();
+    new GcDbAccess().sql("delete from testgrouper_prov_ldap_entity where entity_uuid = ?").addBindVar(duplicateUuid).executeSql();
+
+    // allow errors so the asserts below say what went wrong instead of the job status
+    incrementalProvision(defaultConfigId(), true, true, true);
+
+    grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+    // the error was picked up and retried, and the search value is no longer ambiguous
+    assertTrue(GrouperUtil.intValue(grouperProvisioner.getDebugMap().get("addErrorsToQueue"), 0) > 0);
+    assertEquals(0, GrouperUtil.intValue(grouperProvisioner.getDebugMap().get("retrieveEntitiesAmbiguousSearchValue"), 0));
+
+    gcGrouperSync = GcGrouperSyncDao.retrieveByProvisionerName(null, "sqlProvTest");
+    {
+      GcGrouperSyncMember gcGrouperSyncMember0 = gcGrouperSync.getGcGrouperSyncMemberDao().memberRetrieveByMemberId(member0.getId());
+      assertNull(gcGrouperSyncMember0.getErrorMessage(), gcGrouperSyncMember0.getErrorCode());
+      assertNull(gcGrouperSyncMember0.getErrorMessage());
+    }
+
+    // test.subject.0 is now linked to the one remaining target entity and is in the group
+    membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+    assertEquals(GrouperUtil.toStringForLog(membersInTarget), 2, membersInTarget.size());
+    assertTrue(membersInTarget.contains("dn_test.subject.0"));
+    assertTrue(membersInTarget.contains("dn_test.subject.1"));
+  }
+
+  /**
+   * GRP-7664: a user is provisioned, then a duplicate of the user shows up in the target, and entities are looked up one at a time.
+   * The user has a MAT error, but should not lose the membership which is already there
+   */
+  public void testSimpleGroupLdapPaDuplicateTargetEntityKeepsMembershipSelectAllEntitiesFalse() {
+    duplicateTargetEntityKeepsMembershipHelper(false);
+  }
+
+  /**
+   * GRP-7664: a user is provisioned, then a duplicate of the user shows up in the target, and all entities are retrieved at once.
+   * The user has a MAT error, but should not lose the membership which is already there
+   */
+  public void testSimpleGroupLdapPaDuplicateTargetEntityKeepsMembershipSelectAllEntitiesTrue() {
+    duplicateTargetEntityKeepsMembershipHelper(true);
+  }
+
+  /**
+   * @param selectAllEntities
+   */
+  private void duplicateTargetEntityKeepsMembershipHelper(boolean selectAllEntities) {
+
+    configureLdapPaTestCase();
+
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.selectAllEntities").value(selectAllEntities ? "true" : "false").store();
+
+    Stem stem = new StemSave(this.grouperSession).assignName("test").save();
+    
+    Group testGroup = new GroupSave(this.grouperSession).assignName("test:testGroup").save();
+    testGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ1, false);
+    
+    final GrouperProvisioningAttributeValue attributeValue = new GrouperProvisioningAttributeValue();
+    attributeValue.setDirectAssignment(true);
+    attributeValue.setDoProvision("sqlProvTest");
+    attributeValue.setTargetName("sqlProvTest");
+    attributeValue.setStemScopeString("sub");
+  
+    GrouperProvisioningService.saveOrUpdateProvisioningAttributes(attributeValue, stem);
+  
+    // two users, and the third is a duplicate of test.subject.0 which is added after the first sync
+    String[][] dnsAndEmployeeIds = new String[][] {{"dn_test.subject.0", "test.subject.0"}, {"dn_test.subject.1", "test.subject.1"},
+      {"dn_test.subject.0_duplicate", "test.subject.0"}};
+
+    String memberSql = "select attribute_value from testgrouper_pro_ldap_group_attr where group_uuid = ? and attribute_name = 'member'";
+    
+    for (int i=0;i<dnsAndEmployeeIds.length;i++) {
+      
+      if (i == 2) {
+        fullProvision();
+        Set<String> membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+        assertEquals(GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1"), membersInTarget);
+      }
+
+      String uuid = GrouperUuid.getUuid();
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_entity (entity_uuid) values (?)").addBindVar(uuid).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("dn").addBindVar(dnsAndEmployeeIds[i][0]).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("employeeId").addBindVar(dnsAndEmployeeIds[i][1]).executeSql();
+    }
+    
+    Member member0 = MemberFinder.findBySubject(this.grouperSession, SubjectTestHelper.SUBJ0, true);
+
+    // the second time is important, since the first time could mark the user as not in target, which clears the cached dn
+    for (int i=0;i<2;i++) {
+      fullProvision("sqlProvTest", true);
+  
+      // make sure this tests the lookup it is supposed to
+      GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+      assertNull("" + grouperProvisioner.getDebugMap().get("exception"), grouperProvisioner.getDebugMap().get("exception"));
+      assertEquals(selectAllEntities, grouperProvisioner.retrieveGrouperProvisioningBehavior().isSelectEntitiesAll());
+  
+      GcGrouperSync gcGrouperSync = GcGrouperSyncDao.retrieveByProvisionerName(null, "sqlProvTest");
+      GcGrouperSyncMember gcGrouperSyncMember0 = gcGrouperSync.getGcGrouperSyncMemberDao().memberRetrieveByMemberId(member0.getId());
+      String debugInfo = "sync " + i + ": " + gcGrouperSyncMember0.getErrorCode() + ", " + gcGrouperSyncMember0.getErrorMessage() 
+          + ", " + GrouperUtil.mapToString(grouperProvisioner.getDebugMap());
+      assertEquals(debugInfo, GcGrouperSyncErrorCode.MAT, gcGrouperSyncMember0.getErrorCode());
+  
+      Set<String> membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+      assertEquals(debugInfo, GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1"), membersInTarget);
+    }
+
+    // if the user is really removed from the group, the membership is removed even though there is still a match error
+    testGroup.deleteMember(member0);
+    fullProvision("sqlProvTest", true);
+
+    Set<String> membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+    assertEquals(GrouperUtil.toSet("dn_test.subject.1"), membersInTarget);
+  }
+
+  /**
+   * GRP-7727: a user is provisioned, then a duplicate of the user shows up in the target.  The provisioner deletes target entities
+   * which do not exist in grouper.  The user has a MAT error since it matches both target entities.  Neither should be
+   * deleted, since the user exists in grouper
+   */
+  public void testSimpleGroupLdapPaDuplicateTargetEntityNotDeletedExistingUser() {
+    duplicateTargetEntityNotDeletedHelper(true);
+  }
+
+  /**
+   * GRP-7727: same as above, but the target has both entities before the user is ever provisioned
+   */
+  public void testSimpleGroupLdapPaDuplicateTargetEntityNotDeletedNewUser() {
+    duplicateTargetEntityNotDeletedHelper(false);
+  }
+
+  /**
+   * @param provisionBeforeDuplicate true to link the user to its target entity before the duplicate is added
+   */
+  private void duplicateTargetEntityNotDeletedHelper(boolean provisionBeforeDuplicate) {
+
+    configureLdapPaTestCase();
+
+    // delete target entities which are not in grouper, this needs to know about all target entities
+    for (String[] suffixAndValue : new String[][] {{"makeChangesToEntities", "true"}, {"customizeEntityCrud", "true"}, {"insertEntities", "false"}, {"updateEntities", "false"},
+      {"deleteEntities", "true"}, {"deleteEntitiesIfNotExistInGrouper", "true"}, {"selectAllEntities", "true"}}) {
+      new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest." + suffixAndValue[0]).value(suffixAndValue[1]).store();
+    }
+
+    Stem stem = new StemSave(this.grouperSession).assignName("test").save();
+    
+    Group testGroup = new GroupSave(this.grouperSession).assignName("test:testGroup").save();
+    testGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ1, false);
+    
+    final GrouperProvisioningAttributeValue attributeValue = new GrouperProvisioningAttributeValue();
+    attributeValue.setDirectAssignment(true);
+    attributeValue.setDoProvision("sqlProvTest");
+    attributeValue.setTargetName("sqlProvTest");
+    attributeValue.setStemScopeString("sub");
+  
+    GrouperProvisioningService.saveOrUpdateProvisioningAttributes(attributeValue, stem);
+  
+    // two users, a duplicate of test.subject.0, and an entity which is not in grouper
+    String[][] dnsAndEmployeeIds = new String[][] {{"dn_test.subject.0", "test.subject.0"}, {"dn_test.subject.1", "test.subject.1"},
+      {"dn_test.subject.0_duplicate", "test.subject.0"}, {"dn_notInGrouper", "notInGrouper"}};
+
+    String dnSql = "select entity_attribute_value from testgrouper_pro_dap_entity_attr where entity_attribute_name = 'dn'";
+
+    for (int i=0;i<dnsAndEmployeeIds.length;i++) {
+      
+      if (i == 2 && provisionBeforeDuplicate) {
+        fullProvision();
+        // nothing to delete yet
+        Set<String> dnsInTarget = new HashSet<String>(new GcDbAccess().sql(dnSql).selectList(String.class));
+        assertEquals(GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1"), dnsInTarget);
+      }
+
+      String uuid = GrouperUuid.getUuid();
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_entity (entity_uuid) values (?)").addBindVar(uuid).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("dn").addBindVar(dnsAndEmployeeIds[i][0]).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("employeeId").addBindVar(dnsAndEmployeeIds[i][1]).executeSql();
+    }
+
+    // allow errors since the user has a MAT error, and so the asserts below say what went wrong instead of the job status
+    fullProvision("sqlProvTest", true);
+
+    // make sure this tests what it is supposed to
+    GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+    assertNull("" + grouperProvisioner.getDebugMap().get("exception"), grouperProvisioner.getDebugMap().get("exception"));
+    assertTrue(grouperProvisioner.retrieveGrouperProvisioningBehavior().isSelectEntitiesAll());
+    assertTrue(grouperProvisioner.retrieveGrouperProvisioningBehavior().isDeleteEntitiesIfNotExistInGrouper());
+
+    Member member0 = MemberFinder.findBySubject(this.grouperSession, SubjectTestHelper.SUBJ0, true);
+    GcGrouperSync gcGrouperSync = GcGrouperSyncDao.retrieveByProvisionerName(null, "sqlProvTest");
+    GcGrouperSyncMember gcGrouperSyncMember0 = gcGrouperSync.getGcGrouperSyncMemberDao().memberRetrieveByMemberId(member0.getId());
+    String debugInfo = gcGrouperSyncMember0.getErrorCode() + ", " + gcGrouperSyncMember0.getErrorMessage() 
+        + ", " + GrouperUtil.mapToString(grouperProvisioner.getDebugMap());
+    assertEquals(debugInfo, GcGrouperSyncErrorCode.MAT, gcGrouperSyncMember0.getErrorCode());
+
+    Set<String> dnsInTarget = new HashSet<String>(new GcDbAccess().sql(dnSql).selectList(String.class));
+
+    // the entity which is not in grouper is deleted, so deletes do work in this test
+    assertFalse("Setup problem, deletes did not run: " + dnsInTarget + ", " + debugInfo, dnsInTarget.contains("dn_notInGrouper"));
+
+    // the user is in grouper, so neither of its target entities is deleted
+    assertEquals("Target entities of a user in grouper were deleted: " + debugInfo, 
+        GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1", "dn_test.subject.0_duplicate"), dnsInTarget);
+    int entityCount = new GcDbAccess().sql("select count(1) from testgrouper_prov_ldap_entity").select(int.class);
+    assertEquals(debugInfo, 3, entityCount);
+  }
+
+  /**
+   * GRP-7727: two users in grouper match the same target entity, so both have a MAT error and neither is linked.  The provisioner
+   * deletes target entities which do not exist in grouper.  The target entity should not be deleted, since the users exist in grouper
+   */
+  public void testSimpleGroupLdapPaTargetEntityMatchesTwoUsersNotDeleted() {
+
+    configureLdapPaTestCase();
+
+    for (String[] suffixAndValue : new String[][] {{"makeChangesToEntities", "true"}, {"customizeEntityCrud", "true"}, {"insertEntities", "false"}, {"updateEntities", "false"},
+      {"deleteEntities", "true"}, {"deleteEntitiesIfNotExistInGrouper", "true"}, {"selectAllEntities", "true"},
+      // test.subject.2 has the employeeId of test.subject.1
+      {"targetEntityAttribute.1.translateExpressionType", "translationScript"},
+      {"targetEntityAttribute.1.translateExpression", 
+        "${grouperProvisioningEntity.getSubjectId() == 'test.subject.2' ? 'test.subject.1' : grouperProvisioningEntity.getSubjectId()}"}}) {
+      new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest." + suffixAndValue[0]).value(suffixAndValue[1]).store();
+    }
+
+    Stem stem = new StemSave(this.grouperSession).assignName("test").save();
+    
+    Group testGroup = new GroupSave(this.grouperSession).assignName("test:testGroup").save();
+    testGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ1, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ2, false);
+    
+    final GrouperProvisioningAttributeValue attributeValue = new GrouperProvisioningAttributeValue();
+    attributeValue.setDirectAssignment(true);
+    attributeValue.setDoProvision("sqlProvTest");
+    attributeValue.setTargetName("sqlProvTest");
+    attributeValue.setStemScopeString("sub");
+  
+    GrouperProvisioningService.saveOrUpdateProvisioningAttributes(attributeValue, stem);
+  
+    String[][] dnsAndEmployeeIds = new String[][] {{"dn_test.subject.0", "test.subject.0"}, {"dn_test.subject.1", "test.subject.1"}, {"dn_notInGrouper", "notInGrouper"}};
+    for (String[] dnAndEmployeeId : dnsAndEmployeeIds) {
+      String uuid = GrouperUuid.getUuid();
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_entity (entity_uuid) values (?)").addBindVar(uuid).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("dn").addBindVar(dnAndEmployeeId[0]).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("employeeId").addBindVar(dnAndEmployeeId[1]).executeSql();
+    }
+
+    // allow errors since the users have MAT errors
+    fullProvision("sqlProvTest", true);
+
+    GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+    assertNull("" + grouperProvisioner.getDebugMap().get("exception"), grouperProvisioner.getDebugMap().get("exception"));
+    String debugInfo = GrouperUtil.mapToString(grouperProvisioner.getDebugMap());
+
+    GcGrouperSync gcGrouperSync = GcGrouperSyncDao.retrieveByProvisionerName(null, "sqlProvTest");
+    for (Subject subject : new Subject[] {SubjectTestHelper.SUBJ1, SubjectTestHelper.SUBJ2}) {
+      Member member = MemberFinder.findBySubject(this.grouperSession, subject, true);
+      GcGrouperSyncMember gcGrouperSyncMember = gcGrouperSync.getGcGrouperSyncMemberDao().memberRetrieveByMemberId(member.getId());
+      assertEquals(subject.getId() + ", " + debugInfo, GcGrouperSyncErrorCode.MAT, gcGrouperSyncMember.getErrorCode());
+    }
+
+    // only the entity which is not in grouper is deleted
+    Set<String> dnsInTarget = new HashSet<String>(new GcDbAccess().sql(
+        "select entity_attribute_value from testgrouper_pro_dap_entity_attr where entity_attribute_name = 'dn'").selectList(String.class));
+    assertEquals(debugInfo, GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1"), dnsInTarget);
+  }
+
+  /**
+   * GRP-7727: a group is provisioned, then a duplicate of the group shows up in the target.  The provisioner deletes target groups
+   * which do not exist in grouper.  The group has a MAT error since it matches both target groups.  Neither should be deleted or
+   * lose its members, since the group exists in grouper
+   */
+  public void testSimpleGroupLdapPaDuplicateTargetGroupNotDeleted() {
+
+    configureLdapPaTestCase();
+
+    // delete target groups which are not in grouper, only one delete type is allowed
+    for (String[] suffixAndValue : new String[][] {{"deleteGroups", "true"}, {"deleteGroupsIfGrouperDeleted", "false"}, 
+      {"deleteGroupsIfNotExistInGrouper", "true"}, {"selectAllGroups", "true"}}) {
+      new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest." + suffixAndValue[0]).value(suffixAndValue[1]).store();
+    }
+
+    Stem stem = new StemSave(this.grouperSession).assignName("test").save();
+    
+    Group testGroup = new GroupSave(this.grouperSession).assignName("test:testGroup").save();
+    testGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ1, false);
+    
+    final GrouperProvisioningAttributeValue attributeValue = new GrouperProvisioningAttributeValue();
+    attributeValue.setDirectAssignment(true);
+    attributeValue.setDoProvision("sqlProvTest");
+    attributeValue.setTargetName("sqlProvTest");
+    attributeValue.setStemScopeString("sub");
+  
+    GrouperProvisioningService.saveOrUpdateProvisioningAttributes(attributeValue, stem);
+  
+    for (int i=0;i<2;i++) {
+      String uuid = GrouperUuid.getUuid();
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_entity (entity_uuid) values (?)").addBindVar(uuid).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("dn").addBindVar("dn_test.subject." + i).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("employeeId").addBindVar("test.subject." + i).executeSql();
+    }
+    
+    fullProvision();
+
+    String groupSql = "select uuid from testgrouper_prov_ldap_group";
+    assertEquals(GrouperUtil.toList("test:testGroup"), new GcDbAccess().sql(groupSql).selectList(String.class));
+
+    // copy the target group to a duplicate with the same matching id, and to a group which is not in grouper with another matching id
+    for (String uuid : new String[] {"duplicateGroup", "notInGrouper"}) {
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_group (uuid) values (?)").addBindVar(uuid).executeSql();
+      List<Object[]> attributeNamesAndValues = new GcDbAccess().sql("select attribute_name, attribute_value from testgrouper_pro_ldap_group_attr where group_uuid = ?")
+          .addBindVar("test:testGroup").selectList(Object[].class);
+      assertTrue(attributeNamesAndValues.size() > 0);
+      for (Object[] attributeNameAndValue : attributeNamesAndValues) {
+        Object value = attributeNameAndValue[1];
+        if ("notInGrouper".equals(uuid) && "gidNumber".equals(attributeNameAndValue[0])) {
+          value = "99999999";
+        }
+        new GcDbAccess().sql("insert into testgrouper_pro_ldap_group_attr (group_uuid, attribute_name, attribute_value) values (?,?,?)")
+          .addBindVar(uuid).addBindVar(attributeNameAndValue[0]).addBindVar(value).executeSql();
+      }
+    }
+
+    // allow errors since the group has a MAT error
+    fullProvision("sqlProvTest", true);
+
+    GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+    assertNull("" + grouperProvisioner.getDebugMap().get("exception"), grouperProvisioner.getDebugMap().get("exception"));
+    assertTrue(grouperProvisioner.retrieveGrouperProvisioningBehavior().isDeleteGroupsIfNotExistInGrouper());
+    
+    GcGrouperSync gcGrouperSync = GcGrouperSyncDao.retrieveByProvisionerName(null, "sqlProvTest");
+    GcGrouperSyncGroup gcGrouperSyncGroup = gcGrouperSync.getGcGrouperSyncGroupDao().groupRetrieveByGroupId(testGroup.getId());
+    String debugInfo = gcGrouperSyncGroup.getErrorCode() + ", " + gcGrouperSyncGroup.getErrorMessage() 
+        + ", " + GrouperUtil.mapToString(grouperProvisioner.getDebugMap());
+    assertEquals(debugInfo, GcGrouperSyncErrorCode.MAT, gcGrouperSyncGroup.getErrorCode());
+
+    // only the group which is not in grouper is deleted
+    Set<String> groupsInTarget = new HashSet<String>(new GcDbAccess().sql(groupSql).selectList(String.class));
+    assertFalse("Setup problem, deletes did not run: " + groupsInTarget + ", " + debugInfo, groupsInTarget.contains("notInGrouper"));
+    assertEquals("Target groups of a group in grouper were deleted: " + debugInfo, GrouperUtil.toSet("test:testGroup", "duplicateGroup"), groupsInTarget);
+
+    // the members are still there
+    for (String uuid : groupsInTarget) {
+      Set<String> membersInTarget = new HashSet<String>(new GcDbAccess().sql(
+          "select attribute_value from testgrouper_pro_ldap_group_attr where group_uuid = ? and attribute_name = 'member'").addBindVar(uuid).selectList(String.class));
+      assertEquals(uuid + ", " + debugInfo, GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1"), membersInTarget);
+    }
+  }
+
+  /**
+   * GRP-7664: a group is deleted and another is created with the same name before the next full sync.  When groups are
+   * looked up one at a time, both have the same search value.  The new group should be linked and provisioned, not get
+   * a MAT error
+   */
+  public void testSimpleGroupLdapPaRecreateGroupSelectAllGroupsFalse() {
+    recreateGroupHelper(false);
+  }
+
+  /**
+   * GRP-7718: a group is deleted and another is created with the same name before the next full sync, and all groups are retrieved
+   * at once.  The deleted group is looked up again by name and finds the target group of the new group.  The target group
+   * should not be deleted
+   */
+  public void testSimpleGroupLdapPaRecreateGroupSelectAllGroupsTrue() {
+    recreateGroupHelper(true);
+  }
+
+  /**
+   * @param selectAllGroups
+   */
+  private void recreateGroupHelper(boolean selectAllGroups) {
+
+    configureLdapPaTestCase();
+
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.selectAllGroups").value(selectAllGroups ? "true" : "false").store();
+    // match on the name (cn), not the id index (gidNumber), since the new group has a different id index
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.groupMatchingAttribute0name").value("cn").store();
+
+    Stem stem = new StemSave(this.grouperSession).assignName("test").save();
+    
+    Group testGroup = new GroupSave(this.grouperSession).assignName("test:testGroup").save();
+    testGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ1, false);
+    
+    final GrouperProvisioningAttributeValue attributeValue = new GrouperProvisioningAttributeValue();
+    attributeValue.setDirectAssignment(true);
+    attributeValue.setDoProvision("sqlProvTest");
+    attributeValue.setTargetName("sqlProvTest");
+    attributeValue.setStemScopeString("sub");
+  
+    GrouperProvisioningService.saveOrUpdateProvisioningAttributes(attributeValue, stem);
+  
+    // add some entities
+    for (int i=0;i<3;i++) {
+      String uuid = GrouperUuid.getUuid();
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_entity (entity_uuid) values (?)").addBindVar(uuid).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("dn").addBindVar("dn_test.subject." + i).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("employeeId").addBindVar("test.subject." + i).executeSql();
+    }
+    
+    fullProvision();
+
+    String memberSql = "select attribute_value from testgrouper_pro_ldap_group_attr where group_uuid = ? and attribute_name = 'member'";
+    
+    Set<String> membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+    assertEquals(GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1"), membersInTarget);
+
+    // same name, different group, and test.subject.2 instead of test.subject.1
+    String oldGroupId = testGroup.getId();
+    testGroup.delete();
+    Group newGroup = new GroupSave(this.grouperSession).assignName("test:testGroup").save();
+    newGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    newGroup.addMember(SubjectTestHelper.SUBJ2, false);
+    assertFalse(oldGroupId.equals(newGroup.getId()));
+
+    // allow errors so the asserts below say what went wrong instead of the job status
+    fullProvision("sqlProvTest", true);
+
+    // make sure this tests the lookup it is supposed to
+    assertEquals(selectAllGroups, GrouperProvisioner.retrieveInternalLastProvisioner().retrieveGrouperProvisioningBehavior().isSelectGroupsAll());
+
+    // the new group takes over the sync group of the deleted group
+    GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+    assertNull("" + grouperProvisioner.getDebugMap().get("exception"), grouperProvisioner.getDebugMap().get("exception"));
+    ProvisioningGroupWrapper provisioningGroupWrapper = grouperProvisioner.retrieveGrouperProvisioningDataIndex()
+        .getGroupUuidToProvisioningGroupWrapper().get(newGroup.getId());
+    assertNotNull(provisioningGroupWrapper);
+    String debugInfo = provisioningGroupWrapper.getErrorCode() + ", " + provisioningGroupWrapper.getGcGrouperSyncGroup().getErrorMessage() 
+        + ", " + GrouperUtil.mapToString(grouperProvisioner.getDebugMap());
+    assertNull(debugInfo, provisioningGroupWrapper.getErrorCode());
+    assertNotNull(debugInfo, provisioningGroupWrapper.getTargetProvisioningGroup());
+
+    List<String> syncGroupIds = new GcDbAccess().sql("select group_id from grouper_sync_group where group_name = ?").addBindVar("test:testGroup").selectList(String.class);
+    assertEquals(debugInfo, GrouperUtil.toList(newGroup.getId()), syncGroupIds);
+
+    // the target group is still there and has the members of the new group
+    int groupCount = new GcDbAccess().sql("select count(1) from testgrouper_prov_ldap_group where uuid = ?").addBindVar("test:testGroup").select(int.class);
+    assertEquals(debugInfo, 1, groupCount);
+    membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+    assertEquals(debugInfo, GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.2"), membersInTarget);
+  }
+
+  /**
+   * GRP-7664: a person leaves and another person takes over the same employeeId before the next full sync, and entities
+   * are looked up one at a time.  The new person should be linked, not get a MAT error
+   */
+  public void testSimpleGroupLdapPaReuseEntityIdSelectAllEntitiesFalse() {
+    reuseEntityIdHelper(false);
+  }
+
+  /**
+   * GRP-7718: a person leaves and another person takes over the same employeeId before the next full sync, and all entities are
+   * retrieved at once.  The person who left is looked up again and finds the target entity of the new person.  The target
+   * entity should not be deleted
+   */
+  public void testSimpleGroupLdapPaReuseEntityIdSelectAllEntitiesTrue() {
+    reuseEntityIdHelper(true);
+  }
+
+  /**
+   * @param selectAllEntities
+   */
+  private void reuseEntityIdHelper(boolean selectAllEntities) {
+
+    configureLdapPaTestCase();
+
+    // delete entities when they are deleted in grouper
+    for (String[] suffixAndValue : new String[][] {{"makeChangesToEntities", "true"}, {"customizeEntityCrud", "true"}, {"insertEntities", "false"}, {"updateEntities", "false"},
+      {"deleteEntities", "true"}, {"deleteEntitiesIfGrouperDeleted", "true"}}) {
+      new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest." + suffixAndValue[0]).value(suffixAndValue[1]).store();
+    }
+
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.selectAllEntities").value(selectAllEntities ? "true" : "false").store();
+    // test.subject.2 has the employeeId of test.subject.1
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.targetEntityAttribute.1.translateExpressionType").value("translationScript").store();
+    new GrouperDbConfig().configFileName("grouper-loader.properties").propertyName("provisioner.sqlProvTest.targetEntityAttribute.1.translateExpression")
+      .value("${grouperProvisioningEntity.getSubjectId() == 'test.subject.2' ? 'test.subject.1' : grouperProvisioningEntity.getSubjectId()}").store();
+
+    Stem stem = new StemSave(this.grouperSession).assignName("test").save();
+    
+    Group testGroup = new GroupSave(this.grouperSession).assignName("test:testGroup").save();
+    testGroup.addMember(SubjectTestHelper.SUBJ0, false);
+    testGroup.addMember(SubjectTestHelper.SUBJ1, false);
+    
+    final GrouperProvisioningAttributeValue attributeValue = new GrouperProvisioningAttributeValue();
+    attributeValue.setDirectAssignment(true);
+    attributeValue.setDoProvision("sqlProvTest");
+    attributeValue.setTargetName("sqlProvTest");
+    attributeValue.setStemScopeString("sub");
+  
+    GrouperProvisioningService.saveOrUpdateProvisioningAttributes(attributeValue, stem);
+  
+    // add some entities
+    for (int i=0;i<2;i++) {
+      String uuid = GrouperUuid.getUuid();
+      new GcDbAccess().sql("insert into testgrouper_prov_ldap_entity (entity_uuid) values (?)").addBindVar(uuid).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("dn").addBindVar("dn_test.subject." + i).executeSql();
+      new GcDbAccess().sql("insert into testgrouper_pro_dap_entity_attr (entity_uuid, entity_attribute_name, entity_attribute_value) values (?,?,?)")
+        .addBindVar(uuid).addBindVar("employeeId").addBindVar("test.subject." + i).executeSql();
+    }
+    
+    fullProvision();
+
+    String memberSql = "select attribute_value from testgrouper_pro_ldap_group_attr where group_uuid = ? and attribute_name = 'member'";
+    
+    Set<String> membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+    assertEquals(GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1"), membersInTarget);
+
+    testGroup.deleteMember(SubjectTestHelper.SUBJ1);
+    testGroup.addMember(SubjectTestHelper.SUBJ2, false);
+
+    // allow errors so the asserts below say what went wrong instead of the job status
+    fullProvision("sqlProvTest", true);
+
+    GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveInternalLastProvisioner();
+    assertNull("" + grouperProvisioner.getDebugMap().get("exception"), grouperProvisioner.getDebugMap().get("exception"));
+    assertEquals(selectAllEntities, grouperProvisioner.retrieveGrouperProvisioningBehavior().isSelectEntitiesAll());
+
+    Member newMember = MemberFinder.findBySubject(this.grouperSession, SubjectTestHelper.SUBJ2, true);
+    ProvisioningEntityWrapper provisioningEntityWrapper = grouperProvisioner.retrieveGrouperProvisioningDataIndex()
+        .getMemberUuidToProvisioningEntityWrapper().get(newMember.getId());
+    assertNotNull(provisioningEntityWrapper);
+    String debugInfo = provisioningEntityWrapper.getErrorCode() + ", " + provisioningEntityWrapper.getGcGrouperSyncMember().getErrorMessage() 
+        + ", " + GrouperUtil.mapToString(grouperProvisioner.getDebugMap());
+    assertNull(debugInfo, provisioningEntityWrapper.getErrorCode());
+    assertNotNull(debugInfo, provisioningEntityWrapper.getTargetProvisioningEntity());
+
+    // the target entity is still there
+    int entityCount = new GcDbAccess().sql("select count(1) from testgrouper_prov_ldap_entity").select(int.class);
+    assertEquals(debugInfo, 2, entityCount);
+
+    // same target entity, so still a member
+    membersInTarget = new HashSet<String>(new GcDbAccess().sql(memberSql).addBindVar("test:testGroup").selectList(String.class));
+    assertEquals(GrouperUtil.toSet("dn_test.subject.0", "dn_test.subject.1"), membersInTarget);
   }
 
   public void testSimpleMembershipGroupNameSubjectIdDeleteLogDaemon() {
@@ -5480,6 +6251,8 @@ public class SqlProvisionerTest extends GrouperProvisioningBaseTest {
     hib3GrouperLoaderLog = Hib3GrouperLoaderLog.retrieveMostRecentLog("OTHER_JOB_deleteOldSyncLogs");
 
     assertEquals(1, GrouperUtil.intValue(hib3GrouperLoaderLog.getDeleteCount(), 0));
+    // the daemon logs screen shows the job message
+    assertTrue(hib3GrouperLoaderLog.getJobMessage(), StringUtils.contains(hib3GrouperLoaderLog.getJobMessage(), "idsToDeleteSize: 1"));
     assertEquals(count-1, new GcDbAccess().sql("select count(1) from grouper_sync_log").select(int.class).intValue());
     
   }
@@ -6707,8 +7480,10 @@ public class SqlProvisionerTest extends GrouperProvisioningBaseTest {
     assertTrue(saveFolderProvisioningSettings(dnpBlank, null, "sub", null));
     assertEquals("sub", GrouperProvisioningService.getProvisioningAttributeValue(dnpBlank, "sqlProvTest").getStemScopeString());
 
-    // saving the same thing again is not a change
-    assertFalse(saveFolderProvisioningSettings(dnpBlank, null, "sub", null));
+    // saving the same thing again is not a change (the message lists the assignments if it is, to see which value differed)
+    String assignmentsBefore = describeProvisioningAssignments(dnpBlank);
+    boolean changed = saveFolderProvisioningSettings(dnpBlank, null, "sub", null);
+    assertFalse("before: " + assignmentsBefore + ", after: " + describeProvisioningAssignments(dnpBlank), changed);
 
     fullProvision();
 
@@ -6782,6 +7557,25 @@ public class SqlProvisionerTest extends GrouperProvisioningBaseTest {
 
     assertTrue(provisionedGroupNames.toString(), provisionedGroupNames.contains("app:google:other:authorized"));
     assertFalse(provisionedGroupNames.toString(), provisionedGroupNames.contains("app:google:grouper:directory:admins:authorized"));
+  }
+
+  /**
+   * describe every provisioning assignment on a folder, read fresh from the database, for test failure messages
+   * @param stem
+   * @return the assignments and their values
+   */
+  private static String describeProvisioningAssignments(Stem stem) {
+    Stem freshStem = StemFinder.findByUuid(GrouperSession.staticGrouperSession(), stem.getId(), true);
+    StringBuilder result = new StringBuilder();
+    for (AttributeAssign attributeAssign : GrouperUtil.nonNull(freshStem.getAttributeDelegate().retrieveAssignments(
+        GrouperProvisioningAttributeNames.retrieveAttributeDefNameBase()))) {
+      GrouperProvisioningAttributeValue value = GrouperProvisioningService.buildGrouperProvisioningAttributeValue(attributeAssign);
+      result.append("[assign ").append(attributeAssign.getId()).append(" target=").append(value.getTargetName())
+        .append(" direct=").append(value.isDirectAssignment()).append(" doProvision=").append(value.getDoProvision())
+        .append(" scope=").append(value.getStemScopeString()).append(" ownerStemId=").append(value.getOwnerStemId())
+        .append(" metadata=").append(value.getMetadataNameValues()).append("]");
+    }
+    return result.toString();
   }
 
   /**

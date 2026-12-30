@@ -117,7 +117,9 @@ import edu.internet2.middleware.grouper.grouperUi.beans.json.GuiScreenAction.Gui
 import edu.internet2.middleware.grouper.grouperUi.beans.json.GuiSorting;
 import edu.internet2.middleware.grouper.grouperUi.beans.preferences.UiV2Preference;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.GroupContainer;
+import edu.internet2.middleware.grouper.grouperUi.beans.ui.GuiGroupUserLifecyclePolicyEdit;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.GroupSummaryContainer;
+import edu.internet2.middleware.grouper.grouperUi.beans.ui.GroupSummaryRelatedGroups;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.GroupTypeForEdit;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.GrouperLoaderContainer;
 import edu.internet2.middleware.grouper.grouperUi.beans.ui.GrouperRequestContainer;
@@ -414,16 +416,20 @@ public class UiV2Group {
       {
         if (isAdmin) {
           int countGroupUsage = SqlCacheDependencyDao.countGroupUsageInOtherAbacs(group);
+          // security: list and count only the dependent ABAC groups the user can VIEW (ADMIN on this
+          // group does not authorize seeing the names of other groups whose scripts use it)
+          Set<Group> groups = null;
+          if (countGroupUsage > 0 && !GroupSummaryRelatedGroups.canViewAllGroups(loggedInSubject)) {
+            groups = GroupSummaryRelatedGroups.viewableGroups(SqlCacheDependencyDao.retrieveGroupIdsForDependentGroupUsage(group));
+            countGroupUsage = groups.size();
+          }
           groupSummaryContainer.setAbacScriptedGroupDependenciesCount(countGroupUsage);
           if (countGroupUsage > 0 && countGroupUsage <= 5) {
-            
-            Set<String> groupIdsForDependentGroupUsage = SqlCacheDependencyDao.retrieveGroupIdsForDependentGroupUsage(group);
-            if (GrouperUtil.length(groupIdsForDependentGroupUsage) > 0) {
-              GroupFinder groupFinder = new GroupFinder();
-              for (String groupId: groupIdsForDependentGroupUsage) {            
-                groupFinder.addGroupId(groupId);
-              }
-              Set<Group> groups = groupFinder.findGroups();
+
+            if (groups == null) {
+              groups = GroupSummaryRelatedGroups.viewableGroups(SqlCacheDependencyDao.retrieveGroupIdsForDependentGroupUsage(group));
+            }
+            if (GrouperUtil.length(groups) > 0) {
               Set<GuiGroup> guiAbacScriptedGroupDependencies = GuiGroup.convertFromGroups(groups);
               groupSummaryContainer.setAbacScriptedGroupDependencies(guiAbacScriptedGroupDependencies);
             }
@@ -2705,6 +2711,12 @@ public class UiV2Group {
         return;
       }
       
+      // check the submitted user lifecycle policy before anything is saved, so a denied policy
+      // change shows a validation message and leaves the group unchanged (security fix)
+      if (!GuiGroupUserLifecyclePolicyEdit.validateGroupEditSubmit(group, request.getParameter("userLifecyclePolicy"), loggedInSubject)) {
+        return;
+      }
+      
       try {
   
         //create the group
@@ -4146,13 +4158,10 @@ public class UiV2Group {
       
       int changes = 0;
       
-      Privilege[] privileges = assignAll ? (assign ? new Privilege[]{  
-          NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ADMINS)} : new Privilege[]{  
-            NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ADMINS),
-            NamingPrivilege.listToPriv(Field.FIELD_NAME_CREATORS),
-            NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ATTR_READERS),
-            NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ATTR_UPDATERS)
-          } ) : new Privilege[]{NamingPrivilege.listToPriv(fieldName)};
+      // revoke all is every folder privilege, including stem view
+      Privilege[] privileges = assignAll ? (assign ? new Privilege[]{
+          NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ADMINS)}
+          : Privilege.getNamingPrivs().toArray(new Privilege[0]) ) : new Privilege[]{NamingPrivilege.listToPriv(fieldName)};
       
       for (Stem parentStem : parentStems) {
         
@@ -5901,11 +5910,18 @@ public class UiV2Group {
       grouperSession = GrouperSession.start(loggedInSubject);
   
       group = retrieveGroupHelper(request, AccessPrivilege.VIEW).getGroup();
-      
+
       if (group == null) {
         return;
       }
-  
+
+      // SECURITY: same gate as UiV2Subject.thisSubjectsPrivilegesInheritedFromFolders and the menu link
+      // (uiV2.privilegeInheritanceReadRequireAdmin / ...ReadRequireGroup), so calling this operation
+      // directly does not bypass a site's lockdown of the privilege inheritance screens
+      if (!GrouperRequestContainer.retrieveFromRequestOrCreate().getRulesContainer().isCanReadPrivilegeInheritance()) {
+        throw new RuntimeException("Not allowed to read privilege inheritance! " + GrouperUtil.subjectToString(loggedInSubject));
+      }
+
       //if viewing a subject, and that subject is a group, just show the group screen
       GrouperSubject grouperSubject = new GrouperSubject(group);
 
@@ -6901,37 +6917,34 @@ public class UiV2Group {
             }
           }
           
+          // all counts and lists in the summary are enabled memberships only: a disabled membership
+          // (e.g. its end date passed) does not make the subject a member
+
           // get not-group members count
-          QueryOptions queryOptions = new QueryOptions();
-          queryOptions.retrieveCount(true);
-          queryOptions.retrieveResults(false);
-          new MembershipFinder().addField(Group.getDefaultList())
-          .addGroup(group).assignQueryOptionsForMember(queryOptions)
-          .assignSources(new HashSet<Source>(sources))
-          .findMembershipResult();
-            
-           int directNotGroupMembersCount = queryOptions.getCount().intValue();
-           groupSummaryContainer.setNotGroupMembersCount(directNotGroupMembersCount); // members that are non-groups
+          // count distinct members, not memberships: a subject with multiple paths has one row per path
+          int directNotGroupMembersCount = new MembershipFinder().addField(Group.getDefaultList())
+              .addGroup(group)
+              .assignSources(new HashSet<Source>(sources))
+              .assignEnabled(true)
+              .findCountForMember();
+          groupSummaryContainer.setNotGroupMembersCount(directNotGroupMembersCount); // members that are non-groups
            
            //get total members count (direct + indirect and subjects + groups)
-           queryOptions = new QueryOptions();
-           queryOptions.retrieveCount(true);
-           queryOptions.retrieveResults(false);
-           new MembershipFinder().addField(Group.getDefaultList())
-              .addGroup(group).assignQueryOptionsForMember(queryOptions)
-              .findMembershipResult();
-           
-           int totalMembersCount = queryOptions.getCount().intValue();
+           int totalMembersCount = new MembershipFinder().addField(Group.getDefaultList())
+              .addGroup(group)
+              .assignEnabled(true)
+              .findCountForMember();
            groupSummaryContainer.setTotalMembersCount(totalMembersCount);
            
            
            //get total direct members count 
-           queryOptions = new QueryOptions();
+           QueryOptions queryOptions = new QueryOptions();
            queryOptions.retrieveCount(true);
            queryOptions.retrieveResults(false);
            new MembershipFinder().addField(Group.getDefaultList())
               .addGroup(group).assignQueryOptionsForMember(queryOptions)
               .assignMembershipType(MembershipType.IMMEDIATE)
+              .assignEnabled(true)
               .findMembershipResult();
           
           int directMembersCount = queryOptions.getCount().intValue();
@@ -6946,29 +6959,40 @@ public class UiV2Group {
           .addGroup(group).assignQueryOptionsForMember(queryOptions)
           .addSourceId("g:gsa")
           .assignMembershipType(MembershipType.IMMEDIATE)
+          .assignEnabled(true)
           .findMembershipResult();
           
           int directGroupMembersCount = queryOptions.getCount().intValue();
-          groupSummaryContainer.setDirectGroupMembersCount(directGroupMembersCount);
-          
-          if (directGroupMembersCount < 5) {
-            
+
+          // security: list and count only the member groups the user can VIEW (READ on this group
+          // does not authorize seeing the names of private member groups)
+          boolean canViewAllGroups = GroupSummaryRelatedGroups.canViewAllGroups(loggedInSubject);
+
+          if (directGroupMembersCount > 0 && (!canViewAllGroups || directGroupMembersCount < 5)) {
+
             MembershipResult membershipResult = new MembershipFinder()
             .addField(Group.getDefaultList())
             .addGroup(group)
             .addSourceId("g:gsa")
             .assignMembershipType(MembershipType.IMMEDIATE)
+            .assignEnabled(true)
             .findMembershipResult();
-            
+
             Set<Member> directGroupMembers = membershipResult.members();
             Set<String> groupIds = new HashSet<String>();
             for (Member member: directGroupMembers) {
               groupIds.add(member.getSubjectId());
             }
-            Set<Group> directGroups = new GroupFinder().assignGroupIds(groupIds).findGroups();
-            Set<GuiGroup> directGuiGroups = GuiGroup.convertFromGroups(directGroups);
-            groupSummaryContainer.setDirectGroupMembers(directGuiGroups);
+            Set<Group> directGroups = GroupSummaryRelatedGroups.viewableGroups(groupIds);
+            if (!canViewAllGroups) {
+              directGroupMembersCount = directGroups.size();
+            }
+            if (directGroupMembersCount < 5) {
+              Set<GuiGroup> directGuiGroups = GuiGroup.convertFromGroups(directGroups);
+              groupSummaryContainer.setDirectGroupMembers(directGuiGroups);
+            }
           }
+          groupSummaryContainer.setDirectGroupMembersCount(directGroupMembersCount);
           
           // find the number of groups where this group is being used as a member
           Member member = MemberFinder.findBySubject(grouperSession, group.toSubject(), false);
@@ -6980,6 +7004,7 @@ public class UiV2Group {
             .addField(Group.getDefaultList())
             .addMemberId(member.getId())
             .assignQueryOptionsForMember(queryOptions)
+            .assignEnabled(true)
             .findMembershipResult();
             
             int countWhereTheGroupIsMember = queryOptions.getCount().intValue();
@@ -6991,6 +7016,7 @@ public class UiV2Group {
               MembershipResult membershipResult = new MembershipFinder()
               .addField(Group.getDefaultList())
               .addMemberId(member.getId())
+              .assignEnabled(true)
               .findMembershipResult();
               
               Set<Group> groupsWhereTheCurrentGroupIsMemberOf = membershipResult.groups();
@@ -7013,21 +7039,39 @@ public class UiV2Group {
           int directPrivilegesCount = MembershipFinder.retrieveDirectPrivilegesCount(group.getId());
           groupSummaryContainer.setDirectPrivilegesCount(directPrivilegesCount);
           int directGroupPrivilegesCount = MembershipFinder.retrieveDirectGroupPrivilegesCount(group.getId());
-          groupSummaryContainer.setDirectGroupPrivilegesCount(directGroupPrivilegesCount);
-          if (directGroupPrivilegesCount > 0 && directGroupPrivilegesCount < 5) {
+
+          // security: the related group ids come from raw SQL; list and count only the groups the
+          // user can VIEW (ADMIN on this group does not authorize seeing other private groups)
+          boolean canViewAllGroups = GroupSummaryRelatedGroups.canViewAllGroups(loggedInSubject);
+
+          if (directGroupPrivilegesCount > 0 && (!canViewAllGroups || directGroupPrivilegesCount < 5)) {
             Set<String> directGroupPrivileges = new TreeSet<String>(MembershipFinder.retrieveDirectGroupPrivileges(group.getId()));
-            Set<Group> directGroupPrivilgesGroups = new TreeSet<Group>(new GroupFinder().assignGroupIds(directGroupPrivileges).findGroups());
-            
-            // this is already sorted
-            Set<GuiGroup> directGuiGroupPrivilgesGroups = GuiGroup.convertFromGroups(directGroupPrivilgesGroups);
-            
-            groupSummaryContainer.setDirectGroupPrivilegesGroups(directGuiGroupPrivilgesGroups);
+            Set<Group> directGroupPrivilgesGroups = GroupSummaryRelatedGroups.viewableGroups(directGroupPrivileges);
+            if (!canViewAllGroups) {
+              directGroupPrivilegesCount = directGroupPrivilgesGroups.size();
+            }
+
+            if (directGroupPrivilegesCount > 0 && directGroupPrivilegesCount < 5) {
+              // this is already sorted
+              Set<GuiGroup> directGuiGroupPrivilgesGroups = GuiGroup.convertFromGroups(directGroupPrivilgesGroups);
+
+              groupSummaryContainer.setDirectGroupPrivilegesGroups(directGuiGroupPrivilgesGroups);
+            }
           }
+          groupSummaryContainer.setDirectGroupPrivilegesCount(directGroupPrivilegesCount);
           int countOfWhereGroupIsBeingUsedInPrivileges = MembershipFinder.retrieveCountOfWhereGroupIsBeingUsedInPrivileges(group.getId());
+          Set<Group> groupsWhereGroupIsBeingUsedInPrivileges = null;
+          if (countOfWhereGroupIsBeingUsedInPrivileges > 0 && !canViewAllGroups) {
+            groupsWhereGroupIsBeingUsedInPrivileges = GroupSummaryRelatedGroups.viewableGroups(
+                MembershipFinder.retrieveGroupIdsWhereGroupIsBeingUsedInPrivileges(group.getId()));
+            countOfWhereGroupIsBeingUsedInPrivileges = groupsWhereGroupIsBeingUsedInPrivileges.size();
+          }
           groupSummaryContainer.setCountOfWhereGroupIsBeingUsedInPrivileges(countOfWhereGroupIsBeingUsedInPrivileges);
           if (countOfWhereGroupIsBeingUsedInPrivileges > 0 && countOfWhereGroupIsBeingUsedInPrivileges < 5) {
-            Set<String> groupIdsWhereGroupIsBeingUsedInPrivileges = MembershipFinder.retrieveGroupIdsWhereGroupIsBeingUsedInPrivileges(group.getId());
-            Set<Group> groupsWhereGroupIsBeingUsedInPrivileges = new TreeSet<Group>(new GroupFinder().assignGroupIds(groupIdsWhereGroupIsBeingUsedInPrivileges).findGroups());
+            if (groupsWhereGroupIsBeingUsedInPrivileges == null) {
+              groupsWhereGroupIsBeingUsedInPrivileges = GroupSummaryRelatedGroups.viewableGroups(
+                  MembershipFinder.retrieveGroupIdsWhereGroupIsBeingUsedInPrivileges(group.getId()));
+            }
             Set<GuiGroup> guiGroupsWhereGroupIsBeingUsedInPrivileges = GuiGroup.convertFromGroups(groupsWhereGroupIsBeingUsedInPrivileges);
             groupSummaryContainer.setGroupsWhereGroupIsBeingUsedInPrivileges(guiGroupsWhereGroupIsBeingUsedInPrivileges);
           }

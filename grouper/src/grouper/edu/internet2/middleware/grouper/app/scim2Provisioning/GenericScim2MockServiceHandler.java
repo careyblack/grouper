@@ -585,14 +585,53 @@ public class GenericScim2MockServiceHandler extends MockServiceHandler {
     }
     
     String filter = mockServiceRequest.getHttpServletRequest().getParameter("filter");
+    boolean explicitUserGroups = mockTestKnobBoolean("grouperTest.scim2.mock.userGroupsRequireAttributes");
+    if (explicitUserGroups
+        && !mockTestKnobBoolean("grouperTest.scim2.mock.userGroupsAllowUnfilteredLists")
+        && (StringUtils.isBlank(filter) || !filter.startsWith("userName eq "))) {
+      mockServiceResponse.setResponseCode(400);
+      mockServiceResponse.setResponseBody("{\"scimType\":\"tooMany\",\"detail\":\"A userName filter is required.\"}");
+      return;
+    }
     
     // capture the exact outgoing filter so tests (in a different JVM) can assert it
     recordCapture("lastUsersFilter", filter);
     
     List<GrouperScim2User> grouperScimUsers = null;
+    boolean pageAndFilterAfterPaging = mockTestKnobBoolean("grouperTest.scim2.mock.pageAndFilterAfterPaging");
+    int totalResults = 0;
+    int returnedStartIndex = 1;
     
     if (StringUtils.isBlank(filter)) {
-      grouperScimUsers = HibernateSession.byHqlStatic().createQuery("from GrouperScim2User").list(GrouperScim2User.class);
+      if (pageAndFilterAfterPaging) {
+        List<GrouperScim2User> allUsers = HibernateSession.byHqlStatic().createQuery("from GrouperScim2User order by userName").list(GrouperScim2User.class);
+        totalResults = GrouperUtil.length(allUsers);
+        String startIndexParam = mockServiceRequest.getHttpServletRequest().getParameter("startIndex");
+        String countParam = mockServiceRequest.getHttpServletRequest().getParameter("count");
+        int startIndex = StringUtils.isNotBlank(startIndexParam) ? GrouperUtil.intValue(startIndexParam, 1) : 1;
+        if (startIndex < 1) {
+          startIndex = 1;
+        }
+        returnedStartIndex = startIndex;
+        int count = StringUtils.isNotBlank(countParam) ? GrouperUtil.intValue(countParam, totalResults) : totalResults;
+        if (count < 0) {
+          count = totalResults;
+        }
+        int fromIndex = startIndex - 1;
+        int toIndex = Math.min(fromIndex + count, totalResults);
+        Set<String> hiddenUserNames = GrouperUtil.nonNull(GrouperUtil.splitTrimToSet(
+            GrouperConfig.retrieveConfig().propertyValueString("grouperTest.scim2.mock.hiddenUserNames"), ","));
+        grouperScimUsers = new ArrayList<GrouperScim2User>();
+        for (int i = fromIndex; i < toIndex; i++) {
+          GrouperScim2User candidate = allUsers.get(i);
+          if (!hiddenUserNames.contains(candidate.getUserName())) {
+            grouperScimUsers.add(candidate);
+          }
+        }
+      } else {
+        grouperScimUsers = HibernateSession.byHqlStatic().createQuery("from GrouperScim2User").list(GrouperScim2User.class);
+        totalResults = GrouperUtil.length(grouperScimUsers);
+      }
     } else {
       String field = null;
       String value = null;
@@ -664,6 +703,7 @@ public class GenericScim2MockServiceHandler extends MockServiceHandler {
       } else {
         grouperScimUsers = HibernateSession.byHqlStatic().createQuery("from GrouperScim2User where " + field + " = :theValue").setString("theValue", value).list(GrouperScim2User.class);
       }
+      totalResults = GrouperUtil.length(grouperScimUsers);
     }
     
     //  {
@@ -681,9 +721,9 @@ public class GenericScim2MockServiceHandler extends MockServiceHandler {
     
     ObjectNode resultNode = GrouperUtil.jsonJacksonNode();
     
-    resultNode.put("totalResults", GrouperUtil.length(grouperScimUsers));
+    resultNode.put("totalResults", totalResults);
     resultNode.put("itemsPerPage", GrouperUtil.length(grouperScimUsers));
-    resultNode.put("startIndex", 1);
+    resultNode.put("startIndex", returnedStartIndex);
 
     {
       ArrayNode schemasNode = GrouperUtil.jsonJacksonArrayNode();
@@ -697,12 +737,12 @@ public class GenericScim2MockServiceHandler extends MockServiceHandler {
       ObjectNode userNode = grouperScimUser.toJson(null);
       resourcesNode.add(userNode);
       String membershipStrategy = GrouperConfig.retrieveConfig().propertyValueString("grouperTest.scim2.mock.membershipStrategy.mode");
-      if (StringUtils.equals(membershipStrategy, "membershipsInUserObjectsWhenRetrievingAllUsers")) {
+      if (!explicitUserGroups && StringUtils.equals(membershipStrategy, "membershipsInUserObjectsWhenRetrievingAllUsers")) {
         attachGroupsToUser(userNode, grouperScimUser.getId());
       }
     }
     
-    resultNode.set("Resources", resourcesNode);
+    resultNode.set(explicitUserGroups ? "resources" : "Resources", resourcesNode);
     
     mockServiceResponse.setResponseCode(200);
     mockServiceResponse.setContentType("application/json");
@@ -727,8 +767,27 @@ public class GenericScim2MockServiceHandler extends MockServiceHandler {
       return;
     }
     ObjectNode objectNode = grouperScimUser.toJson(null);
+    boolean explicitUserGroups = mockTestKnobBoolean("grouperTest.scim2.mock.userGroupsRequireAttributes");
+    if (explicitUserGroups && "groups".equals(
+        mockServiceRequest.getHttpServletRequest().getParameter("attributes"))) {
+      recordCapture("userGroupsRead_" + GrouperUuid.getUuid(), id);
+      int status = GrouperConfig.retrieveConfig().propertyValueInt("grouperTest.scim2.mock.userGroupsStatus", 200);
+      objectNode = GrouperUtil.jsonJacksonNode();
+      objectNode.putArray("schemas").add("urn:ietf:params:scim:schemas:core:2.0:User");
+      objectNode.put("id", id);
+      attachGroupsToUser(objectNode, id);
+      if (objectNode.path("groups").isEmpty()) {
+        objectNode.remove("groups");
+      }
+      String response = GrouperConfig.retrieveConfig().propertyValueString("grouperTest.scim2.mock.userGroupsResponse");
+      mockServiceResponse.setResponseCode(status);
+      mockServiceResponse.setContentType("application/scim+json");
+      mockServiceResponse.setResponseBody(StringUtils.isNotBlank(response) ? response
+          : GrouperUtil.jsonJacksonToString(objectNode));
+      return;
+    }
     String membershipStrategy = GrouperConfig.retrieveConfig().propertyValueString("grouperTest.scim2.mock.membershipStrategy.mode");
-    if (StringUtils.equals(membershipStrategy, "membershipsInUserObjectsWhenRetrievingIndividualUsers")) {      
+    if (!explicitUserGroups && StringUtils.equals(membershipStrategy, "membershipsInUserObjectsWhenRetrievingIndividualUsers")) {
       attachGroupsToUser(objectNode, grouperScimUser.getId());
     }
     
@@ -1370,15 +1429,52 @@ public class GenericScim2MockServiceHandler extends MockServiceHandler {
     }
     
     String filter = mockServiceRequest.getHttpServletRequest().getParameter("filter");
+    if (StringUtils.isBlank(filter)
+        && mockTestKnobBoolean("grouperTest.scim2.mock.userGroupsRequireAttributes")) {
+      mockServiceResponse.setResponseCode(400);
+      mockServiceResponse.setResponseBody("{\"scimType\":\"tooMany\",\"detail\":\"A group filter is required.\"}");
+      return;
+    }
 
     // capture the exact outgoing group filter so tests (in a different JVM) can assert it,
     // e.g. that the provisioner searched by externalId rather than displayName
     recordCapture("lastGroupsFilter", filter);
 
     List<GrouperScim2Group> grouperScimGroups = null;
+    boolean pageAndFilterAfterPaging = mockTestKnobBoolean("grouperTest.scim2.mock.pageAndFilterAfterPaging");
+    int totalResults = 0;
+    int returnedStartIndex = 1;
 
     if (StringUtils.isBlank(filter)) {
-      grouperScimGroups = HibernateSession.byHqlStatic().createQuery("from GrouperScim2Group").list(GrouperScim2Group.class);
+      if (pageAndFilterAfterPaging) {
+        List<GrouperScim2Group> allGroups = HibernateSession.byHqlStatic().createQuery("from GrouperScim2Group order by displayName").list(GrouperScim2Group.class);
+        totalResults = GrouperUtil.length(allGroups);
+        String startIndexParam = mockServiceRequest.getHttpServletRequest().getParameter("startIndex");
+        String countParam = mockServiceRequest.getHttpServletRequest().getParameter("count");
+        int startIndex = StringUtils.isNotBlank(startIndexParam) ? GrouperUtil.intValue(startIndexParam, 1) : 1;
+        if (startIndex < 1) {
+          startIndex = 1;
+        }
+        returnedStartIndex = startIndex;
+        int count = StringUtils.isNotBlank(countParam) ? GrouperUtil.intValue(countParam, totalResults) : totalResults;
+        if (count < 0) {
+          count = totalResults;
+        }
+        int fromIndex = startIndex - 1;
+        int toIndex = Math.min(fromIndex + count, totalResults);
+        Set<String> hiddenGroupDisplayNames = GrouperUtil.nonNull(GrouperUtil.splitTrimToSet(
+            GrouperConfig.retrieveConfig().propertyValueString("grouperTest.scim2.mock.hiddenGroupDisplayNames"), ","));
+        grouperScimGroups = new ArrayList<GrouperScim2Group>();
+        for (int i = fromIndex; i < toIndex; i++) {
+          GrouperScim2Group candidate = allGroups.get(i);
+          if (!hiddenGroupDisplayNames.contains(candidate.getDisplayName())) {
+            grouperScimGroups.add(candidate);
+          }
+        }
+      } else {
+        grouperScimGroups = HibernateSession.byHqlStatic().createQuery("from GrouperScim2Group").list(GrouperScim2Group.class);
+        totalResults = GrouperUtil.length(grouperScimGroups);
+      }
     } else {
       //      $filter=" + GrouperUtil.escapeUrlEncode(fieldName)
       //          + "%20eq%20\"" + GrouperUtil.escapeUrlEncode(fieldValue)
@@ -1391,6 +1487,7 @@ public class GenericScim2MockServiceHandler extends MockServiceHandler {
       value = StringEscapeUtils.unescapeJson(value);
       GrouperUtil.assertion(field.matches("^[a-zA-Z0-9]+$"), "field must be alphanumeric '" + field + "'");
       grouperScimGroups = HibernateSession.byHqlStatic().createQuery("from GrouperScim2Group where " + field + " = :theValue").setString("theValue", value).list(GrouperScim2Group.class);
+      totalResults = GrouperUtil.length(grouperScimGroups);
     }
     
     //  {
@@ -1405,9 +1502,9 @@ public class GenericScim2MockServiceHandler extends MockServiceHandler {
     
     ObjectNode resultNode = GrouperUtil.jsonJacksonNode();
     
-    resultNode.put("totalResults", GrouperUtil.length(grouperScimGroups));
+    resultNode.put("totalResults", totalResults);
     resultNode.put("itemsPerPage", GrouperUtil.length(grouperScimGroups));
-    resultNode.put("startIndex", 1);
+    resultNode.put("startIndex", returnedStartIndex);
   
     {
       ArrayNode schemasNode = GrouperUtil.jsonJacksonArrayNode();

@@ -2,8 +2,8 @@
 title: "Grouper provisioning SCIM"
 space: Grouper
 pageId: 28555423
-version: 45
-lastUpdated: 2026-07-19T00:32:44.340Z
+version: 47
+lastUpdated: 2026-12-29T13:00:43.879Z
 url: https://grouper.atlassian.net/wiki/spaces/Grouper/pages/28555423/Grouper+provisioning+SCIM
 ---
 
@@ -114,6 +114,11 @@ See if there is totalResults. If so, things are probably ok here.
   "startIndex": 0,
   "Resources": [{
 ```
+
+Two settings fix common paging problems (grouper-loader.properties):
+
+- `provisioner.<configId>.scimIgnorePagingMetadata`, default `false`: ignore `totalResults` and the other paging metadata, for a server which does not set them correctly.
+- `provisioner.<configId>.scimPageByRequestedCount`, v7.10.0+, default `false`: move `startIndex` on by the requested page size instead of by the number of resources returned, and keep paging through empty or repeated pages until `startIndex` passes `totalResults`. Use it for a server which filters out records it will not show you after cutting the page, so pages come back short or empty before the end. Snowflake does this; without the setting, Grouper stops at the first short page and misses the rest of the users or groups.
 
 ### Retrieve memberships by user
 
@@ -388,6 +393,26 @@ provisioner.<id>.membershipStrategy = fullGroupMembershipsInGroupObjectsWhenRetr
 | --- | --- |
 | `fullGroupMembershipsInGroupObjectsWhenRetrievingIndividualGroups` | `GET /Groups/{id}` returns a `members` array; `GET /Users/{id}` does **not** return a `groups` array. Used by Databricks. |
 | `membershipsInUserObjectsWhenRetrievingIndividualUsers` | `GET /Users/{id}` returns a `groups` array; group objects don't carry `members`. Cheaper for groups with many members. |
+
+## Retrieve user groups with a separate request (v7.10.0+)
+
+Some targets, such as Google Cloud Identity, return a user's memberships only from `GET /Users/{id}?attributes=groups`. For these targets:
+
+```text
+provisioner.<id>.scimRetrieveMembershipsByUser = true
+provisioner.<id>.scimRetrieveMembershipsByGroup = false
+provisioner.<id>.membershipStrategy = membershipsInUserObjectsWhenRetrievingIndividualUsers
+provisioner.<id>.scimUserGroupsRequireAttributes = true
+```
+
+`scimUserGroupsRequireAttributes` defaults to `false`. When it is on, Grouper makes a second request per user to get the groups, once per run. If the response has no `groups` attribute, the user has no memberships. An error, a different user id, or a group without an id fails the read, so it is never mistaken for no memberships. Indirect memberships are ignored. It cannot be used with GitHub organizations.
+
+For Google:
+
+- Google must first allowlist your customer account for this request.
+- Set `selectAllEntities = false` and `selectAllGroups = false`, since Google's SCIM API does not list users or groups without a filter.
+- Set `scimMembershipBatchSize = 1`, and keep `replaceMemberships = false`.
+- Google returns at most 1000 groups per user, so the memberships of users in more groups than that are not complete.
 
 ## Membership CRUD vs full replace
 

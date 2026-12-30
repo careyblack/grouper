@@ -22,6 +22,7 @@ package edu.internet2.middleware.grouper.audit;
 import java.util.HashMap;
 import java.util.Map;
 
+import edu.internet2.middleware.grouper.membership.MembershipDateAudit;
 import edu.internet2.middleware.grouperClient.collections.MultiKey;
 
 
@@ -113,22 +114,27 @@ public enum AuditTypeBuiltin implements AuditTypeIdentifier {
       "groupName", "typeId", "typeName")),
 
   /**
-   * add group membership
+   * add group membership, with the enabled and disabled times (millis since 1970) if set
    */
   MEMBERSHIP_GROUP_ADD(new AuditType("membership", "addGroupMembership", null, "id", 
-      "fieldId", "fieldName", "memberId", "membershipType", "groupId", "groupName")),
+      "fieldId", "fieldName", "memberId", "membershipType", "groupId", "groupName")
+      .assignLabelInts(MembershipDateAudit.LABEL_ENABLED_TIME, MembershipDateAudit.LABEL_DISABLED_TIME)),
   
   /**
-   * update group membership
+   * update group membership, with the enabled and disabled times (millis since 1970) before and after
    */
   MEMBERSHIP_GROUP_UPDATE(new AuditType("membership", "updateGroupMembership", null, "id", 
-      "fieldId", "fieldName", "memberId", "membershipType", "groupId", "groupName")),
+      "fieldId", "fieldName", "memberId", "membershipType", "groupId", "groupName")
+      .assignLabelInts(MembershipDateAudit.LABEL_ENABLED_TIME, MembershipDateAudit.LABEL_DISABLED_TIME,
+          MembershipDateAudit.LABEL_ENABLED_TIME_OLD, MembershipDateAudit.LABEL_DISABLED_TIME_OLD)),
 
   /**
-   * delete group membership
+   * delete group membership, with the enabled and disabled times (millis since 1970) if set,
+   * e.g. when the enabled/disabled daemon disables a membership whose disabled time was reached
    */
   MEMBERSHIP_GROUP_DELETE(new AuditType("membership", "deleteGroupMembership", null, "id", 
-      "fieldId", "fieldName", "memberId", "membershipType", "groupId", "groupName")),
+      "fieldId", "fieldName", "memberId", "membershipType", "groupId", "groupName")
+      .assignLabelInts(MembershipDateAudit.LABEL_ENABLED_TIME, MembershipDateAudit.LABEL_DISABLED_TIME)),
       
  /**
   * export group membership     
@@ -742,6 +748,11 @@ public enum AuditTypeBuiltin implements AuditTypeIdentifier {
    * disable a daemon job
    */
   DAEMON_JOB_DISABLE(new AuditType("daemonJob", "daemonJobDisable", null, "jobName")),
+
+  /**
+   * stop a running daemon job (the job stays enabled)
+   */
+  DAEMON_JOB_STOP(new AuditType("daemonJob", "daemonJobStop", null, "jobName")),
   
   /**
    * gsh template execute
@@ -786,7 +797,43 @@ public enum AuditTypeBuiltin implements AuditTypeIdentifier {
   /**
    * OAuth access token issued (token exchange)
    */
-  OAUTH_TOKEN_ISSUE(new AuditType("oauth", "tokenIssue", null, "clientId", "memberId"))
+  OAUTH_TOKEN_ISSUE(new AuditType("oauth", "tokenIssue", null, "clientId", "memberId")),
+
+  /**
+   * role inheritance added: members of the "if has" role also get the permissions of the "then has" role
+   */
+  ROLE_INHERITANCE_ADD(new AuditType("roleInheritance", "addRoleInheritance", null, "ifHasRoleId", 
+      "ifHasRoleName", "thenHasRoleId", "thenHasRoleName")),
+
+  /**
+   * role inheritance removed
+   */
+  ROLE_INHERITANCE_DELETE(new AuditType("roleInheritance", "deleteRoleInheritance", null, "ifHasRoleId", 
+      "ifHasRoleName", "thenHasRoleId", "thenHasRoleName")),
+
+  /**
+   * permission name implication added: holders of the "if has" name also hold the "then has" name
+   */
+  ATTRIBUTE_DEF_NAME_INHERITANCE_ADD(new AuditType("attributeDefNameInheritance", "addAttributeDefNameInheritance", null, 
+      "ifHasAttributeDefNameId", "ifHasAttributeDefNameName", "thenHasAttributeDefNameId", "thenHasAttributeDefNameName")),
+
+  /**
+   * permission name implication removed
+   */
+  ATTRIBUTE_DEF_NAME_INHERITANCE_DELETE(new AuditType("attributeDefNameInheritance", "deleteAttributeDefNameInheritance", null, 
+      "ifHasAttributeDefNameId", "ifHasAttributeDefNameName", "thenHasAttributeDefNameId", "thenHasAttributeDefNameName")),
+
+  /**
+   * action implication added: the "if has" action implies the "then has" action
+   */
+  ATTRIBUTE_DEF_ACTION_INHERITANCE_ADD(new AuditType("attributeDefActionInheritance", "addAttributeDefActionInheritance", null, 
+      "attributeDefId", "attributeDefName", "ifHasActionId", "ifHasActionName", "thenHasActionId", "thenHasActionName")),
+
+  /**
+   * action implication removed
+   */
+  ATTRIBUTE_DEF_ACTION_INHERITANCE_DELETE(new AuditType("attributeDefActionInheritance", "deleteAttributeDefActionInheritance", null, 
+      "attributeDefId", "attributeDefName", "ifHasActionId", "ifHasActionName", "thenHasActionId", "thenHasActionName"))
   ;
 
   /**

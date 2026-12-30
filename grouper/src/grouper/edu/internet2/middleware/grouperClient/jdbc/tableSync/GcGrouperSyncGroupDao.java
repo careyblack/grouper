@@ -55,8 +55,10 @@ public class GcGrouperSyncGroupDao {
   public GcGrouperSyncGroup internal_groupRetrieveFromDbByGroupNameFromGroupId(String groupId) {
     
     // TODO should we look at id, id_index, and group name?  find the one that has the most information?
+    // GRP-7718: only take over the record if its group is gone.  If that group was renamed, it still uses its record
     List<GcGrouperSyncGroup> gcGrouperSyncGroups = new GcDbAccess().connectionName(this.getGcGrouperSync().getConnectionName())
-        .sql("select gsg.* from grouper_sync_group gsg, grouper_groups gg where gsg.grouper_sync_id = ? and gg.id = ? and gg.name = gsg.group_name")
+        .sql("select gsg.* from grouper_sync_group gsg, grouper_groups gg where gsg.grouper_sync_id = ? and gg.id = ? and gg.name = gsg.group_name "
+            + "and not exists (select 1 from grouper_groups gg2 where gg2.id = gsg.group_id)")
           .addBindVar(this.getGcGrouperSync().getId()).addBindVar(groupId).selectList(GcGrouperSyncGroup.class);
     
     if (GrouperClientUtils.length(gcGrouperSyncGroups) == 0) {
@@ -90,6 +92,15 @@ public class GcGrouperSyncGroupDao {
     GcGrouperSyncGroup gcGrouperSyncGroup = internal_groupRetrieveFromDbByGroupNameFromGroupId(groupId);
     
     if (gcGrouperSyncGroup != null) {
+      
+      // GRP-7718: the deleted group might be cached with the same record.  If both are stored, the last one wins, and the
+      // record could go back to the deleted group
+      GcGrouperSyncGroup deletedGcGrouperSyncGroup = this.internalCacheSyncGroupsById.get(gcGrouperSyncGroup.getId());
+      if (deletedGcGrouperSyncGroup != null) {
+        this.internal_groupCacheDelete(deletedGcGrouperSyncGroup);
+      }
+      
+      gcGrouperSyncGroup.setGrouperSync(this.getGcGrouperSync());
       gcGrouperSyncGroup.setGroupId(groupId);
       return gcGrouperSyncGroup;
     }
@@ -663,10 +674,26 @@ public class GcGrouperSyncGroupDao {
    * @return group ids
    */
   public List<String> retrieveGroupIdsWithErrorsAfterMillis(Timestamp errorTimestampCheckFrom) {
+    return retrieveGroupIdsWithErrorsAfterMillis(errorTimestampCheckFrom, null);
+  }
+
+  public List<String> retrieveGroupIdsWithErrorsAfterMillis(Timestamp errorTimestampCheckFrom, Collection<String> errorCodes) {
     // dont check invalids, just errors
+    if (errorCodes != null && errorCodes.isEmpty()) {
+      return new ArrayList<String>();
+    }
+    String errorCodeSql = "error_code is not null";
+    if (errorCodes != null) {
+      errorCodeSql = "error_code in ( " + GrouperClientUtils.appendQuestions(errorCodes.size()) + " )";
+    }
     GcDbAccess gcDbAccess = new GcDbAccess().connectionName(this.getGcGrouperSync().getConnectionName())
-        .sql("select group_id from grouper_sync_group where grouper_sync_id = ? and error_code is not null " + (errorTimestampCheckFrom == null ? " and error_timestamp is not null" : " and error_timestamp >= ?"))
+        .sql("select group_id from grouper_sync_group where grouper_sync_id = ? and " + errorCodeSql + " " + (errorTimestampCheckFrom == null ? " and error_timestamp is not null" : " and error_timestamp >= ?"))
         .addBindVar(this.getGcGrouperSync().getId());
+    if (errorCodes != null) {
+      for (String errorCode : errorCodes) {
+        gcDbAccess.addBindVar(errorCode);
+      }
+    }
     if (errorTimestampCheckFrom != null) {
       gcDbAccess.addBindVar(errorTimestampCheckFrom);
     }

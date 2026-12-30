@@ -45,7 +45,6 @@ import edu.internet2.middleware.grouperClient.jdbc.tableSync.GcGrouperSyncErrorC
 import edu.internet2.middleware.grouperClient.util.GrouperClientUtils;
 import org.apache.commons.lang3.StringUtils;
 
-import java.lang.ref.Cleaner;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -63,43 +62,38 @@ public class CCureTargetDao extends GrouperProvisionerTargetDaoBase {
   public static final int RETRIEVE_MEMBERSHIPS_BATCH_SIZE = 1000;
   public static final int INSERT_DELETE_MEMBERSHIP_BATCH_SIZE = 1000;
 
-  /* implement lifecycle finalization: close the external system connection */
   private CCureExternalSystem ccureExternalSystem;
-  private static final Cleaner cleaner = Cleaner.create();
-  //private Cleaner.Cleanable cleanable;
 
-  static class State implements Runnable {
-    private final CCureExternalSystem ccureExternalSystem;
-
-    State(CCureExternalSystem ccureExternalSystem) {
-      this.ccureExternalSystem = ccureExternalSystem;
-    }
-
-    @Override
-    public void run() {
-      if (ccureExternalSystem != null && ccureExternalSystem.getSessionId() != null) {
-        ccureExternalSystem.logout();
-      }
-    }
-  }
-
-  /* GRP-6448 - ProvisioningConsumer should call and implement disconnect so TargetDao can close connections */
+  /**
+   * logout of CCure when the provisioner run ends (called by GrouperProvisioner for full and incremental)
+   */
   @Override
-  public void finalize() {
-    if (ccureExternalSystem != null && ccureExternalSystem.getSessionId() != null) {
-      ccureExternalSystem.logout();
+  public synchronized void disconnect() {
+    if (this.ccureExternalSystem == null) {
+      // never logged in during this run
+      return;
+    }
+    try {
+      if (this.ccureExternalSystem.getSessionId() != null) {
+        this.ccureExternalSystem.logout();
+      }
+    } finally {
+      // forget the session even if the logout failed
+      this.ccureExternalSystem = null;
     }
   }
 
-public CCureExternalSystem retrieveCcureExternalSystem() {
+  /**
+   * Log in on first use and share that session for the rest of the run.  Synchronized since the provisioner
+   * calls the dao from parallel threads, and disconnect() can only log out the one session held here
+   */
+  public synchronized CCureExternalSystem retrieveCcureExternalSystem() {
     if (this.ccureExternalSystem == null) {
       CCureConfiguration ccureConfiguration = (CCureConfiguration) this.getGrouperProvisioner().retrieveGrouperProvisioningConfiguration();
       CCureExternalSystem externalSystem = new CCureExternalSystem();
       externalSystem.setConfigId(ccureConfiguration.getExternalSystemConfigId());
       externalSystem.authenticate();
       this.ccureExternalSystem = externalSystem;
-      //this.cleanable = cleaner.register(this, new State(externalSystem));
-      cleaner.register(this, new State(externalSystem));
     }
 
     return this.ccureExternalSystem;

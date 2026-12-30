@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import edu.internet2.middleware.grouper.util.GrouperUtil;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAddMember;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAdminDaemonStatus;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAdminExternalSystemGet;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAdminGetDaemonJobMessage;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAdminGetDaemonJobs;
@@ -17,11 +18,20 @@ import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAdminSearchConfigs;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAdminSearchDaemons;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAssignAttributes;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAssignGrouperPrivilegesLite;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefAction;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefConfigSupport;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefDelete;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefNameImplication;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefNameDelete;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefNameSave;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefSave;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAttributeDefScope;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpAuthUser;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpDeleteMember;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpDocSearch;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpEntityWhoami;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpFindAttributeDefNames;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpFindAttributeDefs;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpFindGroups;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpFindStems;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpFolderDelete;
@@ -38,6 +48,7 @@ import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpGroupSave;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpHasMember;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpInstitutionalTools;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpLdapSearch;
+import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpMembershipTrace;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpRecipeTool;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpSqlGetSchema;
 import edu.internet2.middleware.grouper.ws.mcp.GrouperMcpSqlSelect;
@@ -125,6 +136,23 @@ public class GrouperToolRegistration {
       }
       public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
         return GrouperMcpFindAttributeDefNames.execute(arguments, authUser);
+      }
+    });
+
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("attribute_def_find",
+        GrouperToolCategory.readonly) {
+      public GrouperToolResultBound resultBound() {
+        // the attribute def names each one lists are capped in the tool
+        return GrouperToolResultBound.paged;
+      }
+      public Integer pageSizeWhenNotGiven(JsonNode arguments) {
+        return 50;
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpFindAttributeDefs.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpFindAttributeDefs.execute(arguments, authUser);
       }
     });
 
@@ -307,6 +335,22 @@ public class GrouperToolRegistration {
       }
     });
 
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("membership_trace",
+        GrouperToolCategory.readonly) {
+      public GrouperToolResultBound resultBound() {
+        // one group, folder or attribute definition and subject, paths capped at GrouperMcpMembershipTrace.MAX_PATHS,
+        // the timeline (only when asked for) capped at its most recent moments by MembershipTraceHistory, and events
+        // and states per moment at GrouperMcpMembershipTrace.MAX_EVENTS_PER_MOMENT and MAX_STATES_PER_MOMENT
+        return GrouperToolResultBound.cappedInTool;
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpMembershipTrace.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpMembershipTrace.execute(arguments, authUser);
+      }
+    });
+
     // these two describe what this institution has set up, so they say for themselves whether
     // there is anything to offer by returning no definition, which the tool list skips
     GrouperToolRegistry.register(new GrouperToolLegacyAdapter("institutional_tools",
@@ -365,6 +409,76 @@ public class GrouperToolRegistration {
       public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
         return GrouperMcpRecipeTool.execute(arguments, authUser,
             GrouperToolAccess.isAllowedReadwrite(authUser));
+      }
+    });
+
+    // attribute definition configuration (GRP-7607).  get is a read; every other action changes
+    // the attribute definition, so it is a write: it needs readwrite, counts against the readwrite
+    // throttle, and the AI agent in the UI asks the user first.  an unrecognised or missing action
+    // is refused by the tool, so it counts as a write rather than slipping through as a read
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("attribute_def_action",
+        GrouperToolCategory.readonly) {
+      public GrouperToolResultBound resultBound() {
+        // the actions of one attribute definition
+        return GrouperToolResultBound.oneObject;
+      }
+      public GrouperToolCategory category(JsonNode arguments) {
+        return GrouperMcpAttributeDefConfigSupport.isGet(arguments) ? GrouperToolCategory.readonly
+            : GrouperToolCategory.readwrite;
+      }
+      public String confirmationSummary(JsonNode arguments) {
+        return GrouperMcpAttributeDefConfigSupport.isGet(arguments) ? null
+            : GrouperToolConfirmationSummaries.attributeDefAction(arguments);
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefAction.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefAction.execute(arguments, authUser);
+      }
+    });
+
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("attribute_def_scope",
+        GrouperToolCategory.readonly) {
+      public GrouperToolResultBound resultBound() {
+        // the scopes of one attribute definition
+        return GrouperToolResultBound.oneObject;
+      }
+      public GrouperToolCategory category(JsonNode arguments) {
+        return GrouperMcpAttributeDefConfigSupport.isGet(arguments) ? GrouperToolCategory.readonly
+            : GrouperToolCategory.readwrite;
+      }
+      public String confirmationSummary(JsonNode arguments) {
+        return GrouperMcpAttributeDefConfigSupport.isGet(arguments) ? null
+            : GrouperToolConfirmationSummaries.attributeDefScope(arguments);
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefScope.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefScope.execute(arguments, authUser);
+      }
+    });
+
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("attribute_def_name_implication",
+        GrouperToolCategory.readonly) {
+      public GrouperToolResultBound resultBound() {
+        // the names one name implies or is implied by: as many as the hierarchy has
+        return GrouperToolResultBound.notBounded;
+      }
+      public GrouperToolCategory category(JsonNode arguments) {
+        return GrouperMcpAttributeDefConfigSupport.isGet(arguments) ? GrouperToolCategory.readonly
+            : GrouperToolCategory.readwrite;
+      }
+      public String confirmationSummary(JsonNode arguments) {
+        return GrouperMcpAttributeDefConfigSupport.isGet(arguments) ? null
+            : GrouperToolConfirmationSummaries.attributeDefNameImplication(arguments);
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefNameImplication.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefNameImplication.execute(arguments, authUser);
       }
     });
   }
@@ -508,14 +622,107 @@ public class GrouperToolRegistration {
       public boolean availableFor(GrouperMcpAuthUser authUser) {
         return authUser.hasGroupOrFolderReadwriteScope();
       }
+      public GrouperToolCategory category(JsonNode arguments) {
+        // analyzeJexlScript previews a script and saves nothing, so the AI agent does not ask the
+        // user first.  it still needs readwrite access, which the tool checks itself
+        return GrouperMcpGroupSave.isAnalyzeJexlScript(arguments) ? GrouperToolCategory.readonly
+            : GrouperToolCategory.readwrite;
+      }
       public String confirmationSummary(JsonNode arguments) {
-        return GrouperToolConfirmationSummaries.groupSave(arguments);
+        // from confirmation, so the two cannot disagree about which calls are writes
+        GrouperToolConfirmation confirmation = confirmation(arguments);
+        return confirmation == null ? null : confirmation.getSummary();
+      }
+      public GrouperToolConfirmation confirmation(JsonNode arguments) {
+        // the same test as category, so exactly the calls which are writes get a summary.
+        // setJexlScript's summary is made of lines, so the screen can show the script as code
+        return GrouperMcpGroupSave.isAnalyzeJexlScript(arguments) ? null
+            : GrouperToolConfirmationSummaries.groupSaveConfirmation(arguments);
       }
       public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
         return GrouperMcpGroupSave.toolDefinition();
       }
       public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
         return GrouperMcpGroupSave.execute(arguments, authUser);
+      }
+    });
+
+    // attribute definitions and their names are gated on their folders, so like the four above
+    // a caller whose readwrite scope does not reach a group or a folder has nothing to point them at
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("attribute_def_save",
+        GrouperToolCategory.readwrite) {
+      public GrouperToolResultBound resultBound() {
+        return GrouperToolResultBound.oneObject;
+      }
+      public boolean availableFor(GrouperMcpAuthUser authUser) {
+        return authUser.hasGroupOrFolderReadwriteScope();
+      }
+      public String confirmationSummary(JsonNode arguments) {
+        return GrouperToolConfirmationSummaries.attributeDefSave(arguments);
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefSave.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefSave.execute(arguments, authUser);
+      }
+    });
+
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("attribute_def_name_save",
+        GrouperToolCategory.readwrite) {
+      public GrouperToolResultBound resultBound() {
+        return GrouperToolResultBound.oneObject;
+      }
+      public boolean availableFor(GrouperMcpAuthUser authUser) {
+        return authUser.hasGroupOrFolderReadwriteScope();
+      }
+      public String confirmationSummary(JsonNode arguments) {
+        return GrouperToolConfirmationSummaries.attributeDefNameSave(arguments);
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefNameSave.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefNameSave.execute(arguments, authUser);
+      }
+    });
+
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("attribute_def_delete",
+        GrouperToolCategory.readwrite) {
+      public GrouperToolResultBound resultBound() {
+        // one attribute definition, and counts of what went with it, with a capped list of names
+        return GrouperToolResultBound.oneObject;
+      }
+      public boolean availableFor(GrouperMcpAuthUser authUser) {
+        return authUser.hasGroupOrFolderReadwriteScope();
+      }
+      public String confirmationSummary(JsonNode arguments) {
+        return GrouperToolConfirmationSummaries.attributeDefDelete(arguments);
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefDelete.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefDelete.execute(arguments, authUser);
+      }
+    });
+
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("attribute_def_name_delete",
+        GrouperToolCategory.readwrite) {
+      public GrouperToolResultBound resultBound() {
+        return GrouperToolResultBound.oneObject;
+      }
+      public boolean availableFor(GrouperMcpAuthUser authUser) {
+        return authUser.hasGroupOrFolderReadwriteScope();
+      }
+      public String confirmationSummary(JsonNode arguments) {
+        return GrouperToolConfirmationSummaries.attributeDefNameDelete(arguments);
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefNameDelete.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpAttributeDefNameDelete.execute(arguments, authUser);
       }
     });
   }
@@ -677,6 +884,20 @@ public class GrouperToolRegistration {
       }
       public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
         return GrouperMcpAdminSearchDaemons.execute(arguments, authUser);
+      }
+    });
+
+    GrouperToolRegistry.register(new GrouperToolLegacyAdapter("admin_daemon_status",
+        GrouperToolCategory.admin_readonly) {
+      public GrouperToolResultBound resultBound() {
+        // a set number of jobs
+        return GrouperToolResultBound.cappedInTool;
+      }
+      public ObjectNode toolDefinition(GrouperMcpAuthUser authUser) {
+        return GrouperMcpAdminDaemonStatus.toolDefinition();
+      }
+      public ObjectNode execute(JsonNode arguments, GrouperMcpAuthUser authUser) {
+        return GrouperMcpAdminDaemonStatus.execute(arguments, authUser);
       }
     });
 

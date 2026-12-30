@@ -25,6 +25,7 @@ import edu.internet2.middleware.grouper.app.github.GithubMockServiceHandler;
 import edu.internet2.middleware.grouper.app.dropbox.DropboxMockServiceHandler;
 import edu.internet2.middleware.grouper.app.duo.DuoMockServiceHandler;
 import edu.internet2.middleware.grouper.app.duo.role.DuoRoleMockServiceHandler;
+import edu.internet2.middleware.grouper.app.emma.EmmaMockServiceHandler;
 import edu.internet2.middleware.grouper.app.freshServiceAgent.FreshAgentMockServiceHandler;
 import edu.internet2.middleware.grouper.app.freshServiceRequester.FreshRequesterMockServiceHandler;
 import edu.internet2.middleware.grouper.app.google.GoogleMockServiceHandler;
@@ -37,6 +38,7 @@ import edu.internet2.middleware.grouper.app.interfolio.InterfolioMockServiceHand
 import edu.internet2.middleware.grouper.app.teamDynamix.TeamDynamixMockServiceHandler;
 import edu.internet2.middleware.grouper.app.truefoundry.TrueFoundryMockServiceHandler;
 import edu.internet2.middleware.grouper.app.jamf.JamfMockServiceHandler;
+import edu.internet2.middleware.grouper.app.libreChat.LibreChatMockServiceHandler;
 import edu.internet2.middleware.grouper.app.smartsheet.SmartsheetMockServiceHandler;
 import edu.internet2.middleware.grouper.cfg.GrouperConfig;
 import edu.internet2.middleware.grouper.hibernate.HibernateSession;
@@ -70,6 +72,7 @@ public class MockServiceServlet extends HttpServlet {
       "freshAgent", FreshAgentMockServiceHandler.class.getName(),
       "freshRequester", FreshRequesterMockServiceHandler.class.getName(),
       "duoRole", DuoRoleMockServiceHandler.class.getName(),
+      "emma", EmmaMockServiceHandler.class.getName(),
       "githubScim", GithubScim2MockServiceHandler.class.getName(),
       "google", GoogleMockServiceHandler.class.getName(),
       "okta", OktaMockServiceHandler.class.getName(),
@@ -78,6 +81,7 @@ public class MockServiceServlet extends HttpServlet {
       "teamdynamix", TeamDynamixMockServiceHandler.class.getName(),
       "truefoundry", TrueFoundryMockServiceHandler.class.getName(),
       "jamf", JamfMockServiceHandler.class.getName(),
+      "libreChat", LibreChatMockServiceHandler.class.getName(),
       "smartsheet", SmartsheetMockServiceHandler.class.getName(),
       "dropbox", DropboxMockServiceHandler.class.getName(),
       "interfolio", InterfolioMockServiceHandler.class.getName(),

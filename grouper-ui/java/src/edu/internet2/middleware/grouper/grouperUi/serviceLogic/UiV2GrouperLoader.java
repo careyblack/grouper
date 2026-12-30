@@ -33,7 +33,6 @@ import java.util.stream.Collectors;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
-import org.apache.commons.fileupload.FileItem;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.Strings;
@@ -48,6 +47,7 @@ import org.quartz.Trigger;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import edu.internet2.middleware.grouper.app.config.ConfigurationTypeLoader;
 import edu.internet2.middleware.grouper.Group;
 import edu.internet2.middleware.grouper.GroupFinder;
 import edu.internet2.middleware.grouper.GroupTypeFinder;
@@ -106,6 +106,7 @@ import edu.internet2.middleware.grouper.hibernate.HibUtils;
 import edu.internet2.middleware.grouper.hibernate.HibernateSession;
 import edu.internet2.middleware.grouper.internal.dao.QueryOptions;
 import edu.internet2.middleware.grouper.j2ee.GrouperRequestWrapper;
+import edu.internet2.middleware.grouper.j2ee.GrouperUploadedFile;
 import edu.internet2.middleware.grouper.j2ee.status.DaemonJobStatus;
 import edu.internet2.middleware.grouper.ldap.LdapAttribute;
 import edu.internet2.middleware.grouper.ldap.LdapEntry;
@@ -929,6 +930,27 @@ public class UiV2GrouperLoader {
   }
 
   /**
+   * loader types this group has now (GRP-7576)
+   * @param grouperLoaderContainer
+   * @return the types, empty if no loader marker
+   */
+  private static Set<String> loaderTypeAuthorizationExisting(GrouperLoaderContainer grouperLoaderContainer) {
+    return UiV2GrouperLoaderTypeAuthorization.existingLoaderTypes(grouperLoaderContainer.isGrouperSqlLoader(),
+        grouperLoaderContainer.isGrouperLdapLoader(), grouperLoaderContainer.isGrouperJexlScriptLoader(),
+        grouperLoaderContainer.isGrouperRecentMembershipsLoader());
+  }
+
+  /**
+   * loader-editing rights of the logged-in user on this group (GRP-7576)
+   * @param grouperLoaderContainer
+   * @return the rights
+   */
+  private static UiV2GrouperLoaderTypeAuthorization.Rights loaderTypeAuthorizationRights(GrouperLoaderContainer grouperLoaderContainer) {
+    return new UiV2GrouperLoaderTypeAuthorization.Rights(grouperLoaderContainer.isCanEditLoader(),
+        grouperLoaderContainer.isCanEditAbacLoader(), grouperLoaderContainer.isCanEditRecentMembershipsLoader());
+  }
+
+  /**
    * edit the grouper loader
    * @param request
    * @param response
@@ -958,8 +980,43 @@ public class UiV2GrouperLoader {
         @Override
         public Object callback(GrouperSession grouperSession) throws GrouperSessionException {
       editGrouperLoaderHelper(request, grouperLoaderContainer);
+      
+      // ${...} in loader SQL queries and LDAP filters / expressions runs as root in the loader
+      // daemon: only wheel or root may save it, or change a loader that already has it
+      edu.internet2.middleware.grouper.app.loader.GrouperLoaderExpressionAuthorization.assertUiSaveAllowed(
+          loggedInSubject, group, grouperLoaderContainer.isEditLoaderIsLoader(), grouperLoaderContainer.getEditLoaderType(),
+          new String[] {grouperLoaderContainer.getEditLoaderSqlQuery(), grouperLoaderContainer.getEditLoaderSqlGroupQuery()},
+          new String[] {grouperLoaderContainer.getEditLoaderLdapFilter(), grouperLoaderContainer.getEditLoaderLdapSubjectExpression(),
+            grouperLoaderContainer.getEditLoaderLdapGroupNameExpression(), grouperLoaderContainer.getEditLoaderLdapGroupDisplayNameExpression(),
+            grouperLoaderContainer.getEditLoaderLdapGroupDescriptionExpression(), grouperLoaderContainer.getEditLoaderLdapAttributeFilterExpression()});
+
+      // SECURITY (GRP-7576): deny by default, before any cleanup below runs as root.  Decide by the
+      // group's actual loader markers and the requested type, so an unknown type or a type switch
+      // cannot skip the per-type checks
+      final Set<String> existingLoaderTypes = loaderTypeAuthorizationExisting(grouperLoaderContainer);
+      String loaderTypeRefusal = UiV2GrouperLoaderTypeAuthorization.checkSave(existingLoaderTypes,
+          grouperLoaderContainer.isEditLoaderIsLoader(), grouperLoaderContainer.getEditLoaderType(),
+          loaderTypeAuthorizationRights(grouperLoaderContainer));
+      if (UiV2GrouperLoaderTypeAuthorization.REFUSE_TYPE_INVALID.equals(loaderTypeRefusal)) {
+        guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error,
+            TextContainer.retrieveFromRequest().getText().get("grouperLoaderEditTypeRequired")));
+        return null;
+      }
+      if (loaderTypeRefusal != null) {
+        throw new RuntimeException("Not enough privileges");
+      }
 
       boolean hasError = false;
+
+      // a delegated (non-wheel) loader editor may only name groups (query results, and-groups, groups
+      // like) under folders they administer, needs READ on the and-groups, may not set the LDAP results
+      // transformation class or use the grouper database; also records who saved it for the run-time check
+      edu.internet2.middleware.grouper.app.loader.GrouperLoaderTargetAuthorization.assertUiSaveAllowedAndRecordEditor(
+          loggedInSubject, group, grouperLoaderContainer.isEditLoaderIsLoader(), grouperLoaderContainer.getEditLoaderType(),
+          grouperLoaderContainer.getEditLoaderSqlType(), grouperLoaderContainer.getEditLoaderSqlDatabaseName(),
+          grouperLoaderContainer.getEditLoaderSqlQuery(), grouperLoaderContainer.getEditLoaderSqlGroupQuery(),
+          grouperLoaderContainer.getEditLoaderLdapType(), grouperLoaderContainer.getEditLoaderGroupsLike(),
+          grouperLoaderContainer.getEditLoaderAndGroups(), grouperLoaderContainer.getEditLoaderLdapResultsTransformationClass());
       
       if (!grouperLoaderContainer.isEditLoaderIsLoader()) {
         // user is trying to delete the existing loader configuration
@@ -1029,7 +1086,11 @@ public class UiV2GrouperLoader {
           }
         }
         // remove loaderMetadata from this loader group and all previously managed groups
-        GrouperLoaderType.removeLoaderMetadataFromGroupAndManagedGroups(group);
+        // SECURITY (GRP-7576): only when the group had a loader marker, else a VIEW-only user could
+        // strip the metadata that ties a managed group to its group-list loader
+        if (UiV2GrouperLoaderTypeAuthorization.shouldRemoveLoaderMetadata(existingLoaderTypes)) {
+          GrouperLoaderType.removeLoaderMetadataFromGroupAndManagedGroups(group);
+        }
         guiResponseJs.addAction(GuiScreenAction.newScript("guiV2link('operation=UiV2Group.viewGroup&groupId=" + group.getId() + "')"));
 
         guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.success, 
@@ -1154,7 +1215,11 @@ public class UiV2GrouperLoader {
               gshTemplateConfig.populateConfiguration();
               
               Map<String, GshTemplateInputConfigAndValue> gshTemplateInputs = UiV2Template.populateCustomTemplateInputs(request, templateType);
-              
+
+              // the run below takes its input values from the request parameters, not from these populated values,
+              // so a FILE input's uploaded copy is never used here: delete it now so it does not stay in the temp dir
+              GshTemplateFileUpload.deleteUploads(gshTemplateInputs);
+
               for (String inputName: gshTemplateInputs.keySet()) {
                 
                 String value = request.getParameter("config_"+inputName);
@@ -1967,6 +2032,22 @@ public class UiV2GrouperLoader {
         analyzeSourceIds = GrouperAbac.globalDefaultSubjectSourceIds();
       }
 
+      // a script too long to save is not parsed or counted, the same as on save
+      GrouperAbacScriptedGroup.SaveCheck lengthCheck = GrouperAbacScriptedGroup.checkScriptLength(grouperLoaderJexlScript);
+      if (!lengthCheck.isAllowed()) {
+        guiResponseJs.addAction(GuiScreenAction.newValidationMessage(GuiMessageType.error, "#grouperLoaderJexlScriptId",
+            GrouperUtil.xmlEscape(StringUtils.defaultString(lengthCheck.getErrorMessage()))));
+        return;
+      }
+
+      // a script which cannot be parsed gets the same message as on save, rather than an exception
+      GrouperAbacScriptedGroup.SaveCheck parseCheck = GrouperAbacScriptedGroup.checkScriptParses(grouperDataEngine, grouperLoaderJexlScript);
+      if (!parseCheck.isAllowed()) {
+        guiResponseJs.addAction(GuiScreenAction.newValidationMessage(GuiMessageType.error, "#grouperLoaderJexlScriptId",
+            Strings.CS.replace(GrouperUtil.xmlEscape(StringUtils.defaultString(parseCheck.getErrorMessage())), "\n", "<br />")));
+        return;
+      }
+
       GrouperJexlScriptAnalysis jexlScriptAnalysis = GrouperLoaderJexlScriptFullSync.analyzeJexlScriptHtml(grouperDataEngine, grouperLoaderJexlScript, subject, loggedInSubject, true, analyzeSourceIds, false);
 
       GuiSubject guiSubject = subject != null ? new GuiSubject(subject): null;
@@ -2152,7 +2233,9 @@ public class UiV2GrouperLoader {
         return;
       }
       
-      boolean canEditLoader = grouperLoaderContainer.isCanEditLoader() || grouperLoaderContainer.isCanEditAbacOrRecentMembershipsLoader();
+      // SECURITY (GRP-7576): authorize by this group's actual loader type, not "can edit some loader type"
+      boolean canEditLoader = UiV2GrouperLoaderTypeAuthorization.canOpenOrExport(
+          loaderTypeAuthorizationExisting(grouperLoaderContainer), loaderTypeAuthorizationRights(grouperLoaderContainer));
           
       if (!canEditLoader) {
         return;
@@ -2428,7 +2511,9 @@ public class UiV2GrouperLoader {
           if (StringUtils.isNotBlank(templateType)) {
             grouperLoaderContainer.setEditLoaderAbacPattern(templateType);
             
-            UiV2Template.populateCustomTemplateInputs(request, templateType);
+            // the inputs are only populated to redraw the form (a file input cannot be redrawn with its file), and
+            // nothing runs with them here, so delete any FILE input's uploaded copy now
+            GshTemplateFileUpload.deleteUploads(UiV2Template.populateCustomTemplateInputs(request, templateType));
           }
         }
         
@@ -3140,6 +3225,15 @@ public class UiV2GrouperLoader {
       //not sure who can see attributes etc, just go root
       GrouperSession.stopQuietly(grouperSession);
       grouperSession = GrouperSession.startRootSession();
+
+      // security: a delegated (non-wheel) loader editor needs READ on every 'and group' before the
+      // diagnostics below look them up as root (else they tell whether a hidden group exists)
+      String andGroupsReadError = edu.internet2.middleware.grouper.app.loader.GrouperLoaderTargetAuthorization.checkDiagnostics(
+          loggedInSubject, group);
+      if (andGroupsReadError != null) {
+        guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error, GrouperUtil.xmlEscape(andGroupsReadError)));
+        return;
+      }
 
       StringBuilder loaderReport = new StringBuilder();
       
@@ -4272,7 +4366,10 @@ public class UiV2GrouperLoader {
       
       loaderReport.append("</pre>");
       
-      guiResponseJs.addAction(GuiScreenAction.newInnerHtml("#grouperLoaderDiagnosticsResults", loaderReport.toString()));
+      // the report holds loader settings, query rows, job messages and stack traces: escape all of it and
+      // keep only the report's own fixed label markup, so none of that data is read as html
+      guiResponseJs.addAction(GuiScreenAction.newInnerHtml("#grouperLoaderDiagnosticsResults",
+          GrouperLoaderDiagnosticsReportHtml.toSafeHtml(loaderReport.toString())));
       
     } finally {
       GrouperSession.stopQuietly(grouperSession);
@@ -4944,8 +5041,9 @@ public class UiV2GrouperLoader {
       } // end of looping over search results
       
       if (!StringUtils.isEmpty(grouperLoaderContainer.getLdapResultsTransformationClass())) {
-        @SuppressWarnings("unchecked")
-        Class<LdapResultsTransformationBase> theClass = GrouperUtil.forName(grouperLoaderContainer.getLdapResultsTransformationClass());
+        // only a LdapResultsTransformationBase subclass is loaded (not initialized first) and created
+        Class<? extends LdapResultsTransformationBase> theClass = ConfigurationTypeLoader.loadClass(
+            grouperLoaderContainer.getLdapResultsTransformationClass(), LdapResultsTransformationBase.class);
         LdapResultsTransformationInput ldapResultsTransformationInput = new LdapResultsTransformationInput()
             .setLdapSearchResults(Collections.unmodifiableList(searchResults))
             .setMembershipResults(Collections.unmodifiableMap(result))
@@ -5613,7 +5711,9 @@ public class UiV2GrouperLoader {
         return;
       }
       
-      boolean canEditLoader = grouperLoaderContainer.isCanEditLoader() || grouperLoaderContainer.isCanEditAbacOrRecentMembershipsLoader();
+      // SECURITY (GRP-7576): authorize by this group's actual loader type, not "can edit some loader type"
+      boolean canEditLoader = UiV2GrouperLoaderTypeAuthorization.canOpenOrExport(
+          loaderTypeAuthorizationExisting(grouperLoaderContainer), loaderTypeAuthorizationRights(grouperLoaderContainer));
           
       if (!canEditLoader) {
         return;
@@ -5709,7 +5809,7 @@ public class UiV2GrouperLoader {
       String contentsToImport = null;
       if (StringUtils.equals(grouperLoaderImportConfigFormat, "file")) {
         
-        FileItem importConfigFile = grouperRequestWrapper.getParameterFileItem("importConfigFile");
+        GrouperUploadedFile importConfigFile = grouperRequestWrapper.getParameterUploadedFile("importConfigFile");
 
         if (importConfigFile == null) {
           
@@ -5719,7 +5819,7 @@ public class UiV2GrouperLoader {
           return;
         }
 
-        String fileName = StringUtils.defaultString(importConfigFile == null ? "" : importConfigFile.getName());
+        String fileName = StringUtils.defaultString(importConfigFile.getFileName());
 
         // GRP-2836: Configuration file upload fails on browsers that include full file path
         if (fileName.contains("/")) {
@@ -5730,15 +5830,22 @@ public class UiV2GrouperLoader {
         }
 
         
+        // the upload is copied to a new temp directory only to read it: delete both once read, also on an error,
+        // so neither an import nor a rejected one leaves a file behind
+        Path tempDirectory = null;
         try {
           String directoryName = GrouperUtil.uniqueId();
-          Path tempDirectory = Files.createTempDirectory(directoryName, new FileAttribute[0]);
+          tempDirectory = Files.createTempDirectory(directoryName, new FileAttribute[0]);
           File file = new File(tempDirectory.toAbsolutePath().toString() + File.separatorChar + fileName);
           importConfigFile.write(file);
           contentsToImport = FileUtils.readFileToString(file, Charset.defaultCharset());
         } catch (Exception e) {
           throw new RuntimeException("Cant process file upload '" + fileName + "'", e);
-        } 
+        } finally {
+          if (tempDirectory != null) {
+            FileUtils.deleteQuietly(tempDirectory.toFile());
+          }
+        }
         
       } else if (StringUtils.equals(grouperLoaderImportConfigFormat, "copyPaste")) {
         contentsToImport = request.getParameter("loaderConfigContents");

@@ -31,6 +31,24 @@ import edu.internet2.middleware.grouperClient.util.GrouperClientUtils;
  * This class interacts with the Microsoft Graph API.
  */
 public class GrouperScim2ApiCommands {
+
+  /**
+   * provisioner setting that allows re-linking an entity to an existing account after an update conflict
+   * (GRP-7580): provisioner.&lt;configId&gt;.scim2UpdateConflictRelink, default false
+   */
+  public static final String UPDATE_CONFLICT_RELINK_SUFFIX = "scim2UpdateConflictRelink";
+
+  /**
+   * @return true if the current provisioner allows re-linking after an update conflict (default false)
+   */
+  public static boolean updateConflictRelinkAllowed() {
+    GrouperProvisioner grouperProvisioner = GrouperProvisioner.retrieveCurrentGrouperProvisioner();
+    if (grouperProvisioner == null || grouperProvisioner.getConfigId() == null) {
+      return false;
+    }
+    return GrouperLoaderConfig.retrieveConfig().propertyValueBoolean(
+        "provisioner." + grouperProvisioner.getConfigId() + "." + UPDATE_CONFLICT_RELINK_SUFFIX, false);
+  }
   
   
   public static void main(String[] args) {
@@ -724,23 +742,49 @@ public class GrouperScim2ApiCommands {
         debugMap.put("patchReturnedUniquenessConflict", true);
 
         // find the account that already holds the desired identity.  externalId is stable across a
-        // userName rename so try it first, then fall back to the (new) userName.  If neither matches,
-        // this is not a recoverable conflict, so rethrow.
+        // userName rename and is the only attribute trusted to prove identity (see
+        // GrouperScim2ConflictAnchor).  If no account has it, this is not a recoverable conflict, so rethrow.
         JsonNode existingUserNode = null;
 
         String externalId = grouperScim2User.getExternalId();
         if (StringUtils.isNotBlank(externalId)) {
           existingUserNode = retrieveScimUserResourceNode(debugMap, configId, "externalId", externalId, scimSettings);
+          // security: only accept an account that really carries this exact externalId; a target's
+          // "eq" filter can be case-insensitive or loose, so do not trust the filter alone
+          existingUserNode = GrouperScim2ConflictAnchor.anchoredOrNull(existingUserNode, externalId);
+          // security: if the anchored account is the one we tried to rename, the 409 came from some
+          // other account holding the new userName; re-linking onto ourselves would dispose the real
+          // account, so treat it as unrecoverable
+          if (GrouperScim2ConflictAnchor.isSameAccount(existingUserNode, grouperScim2User.getId())) {
+            debugMap.put("conflictRecoveryAnchorIsSameAccount", true);
+            existingUserNode = null;
+          }
         }
 
         String userName = grouperScim2User.getUserName();
-        if (existingUserNode == null && StringUtils.isNotBlank(userName)) {
+        // security: do not fall back to the mutable userName.  Anyone who can create or rename a
+        // target account could pre-claim the userName and get this entity's access linked to it.
+        if (existingUserNode == null && StringUtils.isNotBlank(userName)
+            && GrouperScim2ConflictAnchor.allowUserNameFallback(configId, externalId)) {
           existingUserNode = retrieveScimUserResourceNode(debugMap, configId, "userName", userName, scimSettings);
         }
 
         if (existingUserNode == null) {
-          throw new RuntimeException("SCIM update returned 409 uniqueness but no existing user matched externalId '"
-              + externalId + "' or userName '" + userName + "' to re-link");
+          // not provably the same identity: leave it as an object error for an administrator to
+          // reconcile (no re-link, and the old account is not deleted or disabled)
+          debugMap.put("conflictRecoveryRefusedNoAnchor", true);
+          throw new RuntimeException("SCIM update returned 409 but no existing user has the exact externalId '"
+              + externalId + "' (userName '" + userName + "' is not trusted to re-link)");
+        }
+
+        // SECURITY (GRP-7580): externalId can be set by anyone who can write the account at the
+        // target, so an update conflict must not move this entity onto another account (and dispose of
+        // the old one) unless the provisioner opts in.  Off by default: the entity becomes an object error
+        if (!updateConflictRelinkAllowed()) {
+          debugMap.put("conflictRecoveryRefusedRelinkOff", true);
+          throw new RuntimeException("SCIM update returned 409 and an existing account has externalId '" + externalId
+              + "', but re-linking on an update conflict is off for this provisioner (provisioner.<configId>."
+              + UPDATE_CONFLICT_RELINK_SUFFIX + "=true allows it)");
         }
 
         debugMap.put("stashedUpdateConflictForRelink", true);
@@ -1112,9 +1156,9 @@ public class GrouperScim2ApiCommands {
         // the "create" failed because the entity already exists.  Link the existing target object:
         // this is a fake create that has the same downstream effect as a real one, since the
         // captureUserInsertFromCurrentProvisioner hook below (not the returned object) is what
-        // registers the target id with the generic provisioner.  Match on externalId first since
-        // it is stable across userName renames, then fall back to userName.  If neither finds a
-        // match this is not a recoverable uniqueness conflict, so rethrow.
+        // registers the target id with the generic provisioner.  Match on externalId only, since it
+        // is stable across userName renames and is the trusted identity anchor (see
+        // GrouperScim2ConflictAnchor).  If nothing has it this is not a recoverable conflict, so rethrow.
         debugMap.put("createReturnedConflict", true);
 
         JsonNode existingUserNode = null;
@@ -1122,16 +1166,25 @@ public class GrouperScim2ApiCommands {
         String externalId = grouperScimUser.getExternalId();
         if (StringUtils.isNotBlank(externalId)) {
           existingUserNode = retrieveScimUserResourceNode(debugMap, configId, "externalId", externalId, scimSettings);
+          // security: only accept an account that really carries this exact externalId; a target's
+          // "eq" filter can be case-insensitive or loose, so do not trust the filter alone
+          existingUserNode = GrouperScim2ConflictAnchor.anchoredOrNull(existingUserNode, externalId);
         }
 
         String userName = grouperScimUser.getUserName();
-        if (existingUserNode == null && StringUtils.isNotBlank(userName)) {
+        // security: do not fall back to the mutable userName.  Anyone who can create or rename a
+        // target account could pre-claim the userName and get this entity's access linked to it.
+        if (existingUserNode == null && StringUtils.isNotBlank(userName)
+            && GrouperScim2ConflictAnchor.allowUserNameFallback(configId, externalId)) {
           existingUserNode = retrieveScimUserResourceNode(debugMap, configId, "userName", userName, scimSettings);
         }
 
         if (existingUserNode == null) {
-          throw new RuntimeException("SCIM create returned 409 but no existing user matched externalId '"
-              + externalId + "' or userName '" + userName + "' to link");
+          // not provably the same identity: leave it as an object error for an administrator to
+          // reconcile (no re-link, and the old account is not deleted or disabled)
+          debugMap.put("conflictRecoveryRefusedNoAnchor", true);
+          throw new RuntimeException("SCIM create returned 409 but no existing user has the exact externalId '"
+              + externalId + "' (userName '" + userName + "' is not trusted to link)");
         }
 
         debugMap.put("linkedExistingUserOnConflict", true);
@@ -1238,7 +1291,13 @@ public class GrouperScim2ApiCommands {
       return null;
     }
 
-    // a uniqueness conflict means a single canonical existing user; take the first match
+    // security: a uniqueness conflict means a single canonical existing user.  More than one match
+    // (e.g. a duplicated or loosely matched externalId) is ambiguous, so do not pick one: the caller
+    // then treats the conflict as unrecoverable
+    if (resourcesNode.size() > 1) {
+      debugMap.put("retrieveScimUserForConflictAmbiguous", resourcesNode.size());
+      return null;
+    }
     return resourcesNode.get(0);
   }
 
@@ -1314,7 +1373,7 @@ public class GrouperScim2ApiCommands {
         debugMap.put("found", grouperScimUser != null);
         if (grouperScimUser != null) {
           populateMembershipsFromUser(grouperScim2MembershipCache, jsonNode,
-              grouperScimUser);
+              grouperScimUser, scimSettings);
         }
         // generic provisioner sync back: capture the fetched user against the current
         // provisioner's reporting tables (no-op if reporting is off or no provisioner is active)
@@ -1346,7 +1405,7 @@ public class GrouperScim2ApiCommands {
       GrouperScim2User grouperScimUser = GrouperScim2User.fromJson(userNode);
       debugMap.put("found", grouperScimUser != null);
       populateMembershipsFromUser(grouperScim2MembershipCache, userNode,
-          grouperScimUser);
+          grouperScimUser, scimSettings);
 
       GrouperScim2ProvisioningTargetNativeSync.captureUserJsonFromCurrentProvisioner(userNode);
       // drain scoped-path memberships (see note above)
@@ -1412,6 +1471,7 @@ public class GrouperScim2ApiCommands {
       int startIndex = 1;
       int maxCalls = Math.max(10000000/pageSize, 1);
       int previousStartIndex = 0;
+      boolean pageByRequestedCount = scimSettings != null && scimSettings.isScimPageByRequestedCount();
       do {
 
         JsonNode jsonNode = null;
@@ -1435,9 +1495,9 @@ public class GrouperScim2ApiCommands {
         }
 
         // do not do this until after seeing if total results is 0
-        int itemsPerPage = GrouperUtil.jsonJacksonGetInteger(jsonNode, "itemsPerPage");
-        int returnedStartIndex = GrouperUtil.jsonJacksonGetInteger(jsonNode, "startIndex");
-        if (previousStartIndex == returnedStartIndex && !scimSettings.isScimIgnorePagingMetadata() ) {
+        Integer itemsPerPage = GrouperUtil.jsonJacksonGetInteger(jsonNode, "itemsPerPage");
+        Integer returnedStartIndex = GrouperUtil.jsonJacksonGetInteger(jsonNode, "startIndex");
+        if (returnedStartIndex != null && previousStartIndex == returnedStartIndex && !scimSettings.isScimIgnorePagingMetadata() && !pageByRequestedCount) {
           // the server returned the previous page so we're done. It happens in AWS.
           return results;
         }
@@ -1447,25 +1507,26 @@ public class GrouperScim2ApiCommands {
               + ", itemsPerPage: " + itemsPerPage + ", startIndex: " + startIndex + ", resultsRetrieved: " + results.size());
         }
 
-        if (!jsonNode.has("Resources")) {
+        if (!pageByRequestedCount && !jsonNode.has("Resources")) {
           return results;
         }
         
-        ArrayNode resourcesNode = (ArrayNode)jsonNode.get("Resources");
+        ArrayNode resourcesNode = jsonNode.has("Resources") ? (ArrayNode)jsonNode.get("Resources") : null;
 
-        if (resourcesNode == null || resourcesNode.size() == 0) {
+        if (!pageByRequestedCount && (resourcesNode == null || resourcesNode.size() == 0)) {
           return results;
         }
    
         boolean foundNewUser = false;
-        for (int i=0;i<resourcesNode.size();i++) {
+        int resourcesSize = resourcesNode == null ? 0 : resourcesNode.size();
+        for (int i=0;i<resourcesSize;i++) {
           JsonNode userNode = resourcesNode.get(i);
           GrouperScim2User grouperScimUser = GrouperScim2User.fromJson(userNode);
           if (!idsRetreved.contains(grouperScimUser.getId())) {
             results.add(grouperScimUser);
             idsRetreved.add(grouperScimUser.getId());
             foundNewUser = true;
-            populateMembershipsFromUser(grouperScim2MembershipCache, userNode, grouperScimUser);
+            populateMembershipsFromUser(grouperScim2MembershipCache, userNode, grouperScimUser, scimSettings);
             // generic provisioner sync back: capture per-resource while the userNode is in scope
             GrouperScim2ProvisioningTargetNativeSync.captureUserJsonFromCurrentProvisioner(userNode);
           }
@@ -1480,11 +1541,21 @@ public class GrouperScim2ApiCommands {
 
         previousStartIndex = startIndex;
         
-        // this doesnt increase by pageSize since the server might not support it
-        startIndex = startIndex + resourcesNode.size();
-        
-        if (pageSize == -1 || !foundNewUser) {
-          return results;
+        if (pageByRequestedCount) {
+          if (pageSize <= 0) {
+            return results;
+          }
+          startIndex = startIndex + pageSize;
+          if (startIndex > totalResults) {
+            return results;
+          }
+        } else {
+          // this doesnt increase by pageSize since the server might not support it
+          startIndex = startIndex + resourcesSize;
+          
+          if (pageSize == -1 || !foundNewUser) {
+            return results;
+          }
         }
         
 //        if (results.size() >= 5000) {
@@ -1693,7 +1764,7 @@ public class GrouperScim2ApiCommands {
         debugMap.put("found", grouperScimGroup != null);
         if (grouperScimGroup != null) {
           populateMembershipsFromGroup(grouperScim2MembershipCache, jsonNode,
-              grouperScimGroup);
+              grouperScimGroup, scimSettings);
         }
         // generic provisioner sync back: capture the fetched group against the current
         // provisioner's reporting tables (no-op if reporting is off or no provisioner is active)
@@ -1725,7 +1796,7 @@ public class GrouperScim2ApiCommands {
       GrouperScim2Group grouperScimGroup = GrouperScim2Group.fromJson(groupNode);
       debugMap.put("found", grouperScimGroup != null);
       populateMembershipsFromGroup(grouperScim2MembershipCache, groupNode,
-          grouperScimGroup);
+          grouperScimGroup, scimSettings);
       GrouperScim2ProvisioningTargetNativeSync.captureGroupJsonFromCurrentProvisioner(groupNode);
       // drain scoped-path memberships (see note above)
       GrouperScim2ProvisioningTargetNativeSync.captureMembershipsFromCacheIfActive(grouperScim2MembershipCache);
@@ -2343,6 +2414,7 @@ public class GrouperScim2ApiCommands {
       int startIndex = 1;
       int maxCalls = Math.max(5000000/pageSize, 1);
       int previousStartIndex = 0;
+      boolean pageByRequestedCount = scimSettings != null && scimSettings.isScimPageByRequestedCount();
       do {
 
         JsonNode jsonNode = null;
@@ -2362,9 +2434,9 @@ public class GrouperScim2ApiCommands {
 
         // do not do this until after seeing if total results is 0
 
-        int itemsPerPage = GrouperUtil.jsonJacksonGetInteger(jsonNode, "itemsPerPage");
-        int returnedStartIndex = GrouperUtil.jsonJacksonGetInteger(jsonNode, "startIndex");
-        if (previousStartIndex == returnedStartIndex && !scimSettings.isScimIgnorePagingMetadata()) {
+        Integer itemsPerPage = GrouperUtil.jsonJacksonGetInteger(jsonNode, "itemsPerPage");
+        Integer returnedStartIndex = GrouperUtil.jsonJacksonGetInteger(jsonNode, "startIndex");
+        if (returnedStartIndex != null && previousStartIndex == returnedStartIndex && !scimSettings.isScimIgnorePagingMetadata() && !pageByRequestedCount) {
           // the server returned the previous page so we're done. It happens in AWS.
           return results;
         }
@@ -2375,25 +2447,26 @@ public class GrouperScim2ApiCommands {
               + ", itemsPerPage: " + itemsPerPage + ", startIndex: " + startIndex + ", resultsRetrieved: " + results.size());
         }
 
-        if (!jsonNode.has("Resources")) {
+        if (!pageByRequestedCount && !jsonNode.has("Resources")) {
           return results;
         }
 
-        ArrayNode resourcesNode = (ArrayNode)jsonNode.get("Resources");
+        ArrayNode resourcesNode = jsonNode.has("Resources") ? (ArrayNode)jsonNode.get("Resources") : null;
 
-        if (resourcesNode.size() == 0) {
+        if (!pageByRequestedCount && (resourcesNode == null || resourcesNode.size() == 0)) {
           return results;
         }
    
         boolean foundNewGroup = false;
-        for (int i=0;i<resourcesNode.size();i++) {
+        int resourcesSize = resourcesNode == null ? 0 : resourcesNode.size();
+        for (int i=0;i<resourcesSize;i++) {
           JsonNode groupNode = resourcesNode.get(i);
           GrouperScim2Group grouperScimGroup = GrouperScim2Group.fromJson(groupNode);
           if (!idsRetreved.contains(grouperScimGroup.getId())) {
             results.add(grouperScimGroup);
             idsRetreved.add(grouperScimGroup.getId());
             foundNewGroup = true;
-            populateMembershipsFromGroup(grouperScim2MembershipCache, groupNode, grouperScimGroup);
+            populateMembershipsFromGroup(grouperScim2MembershipCache, groupNode, grouperScimGroup, scimSettings);
             // generic provisioner sync back: capture per-resource while the groupNode is in scope
             GrouperScim2ProvisioningTargetNativeSync.captureGroupJsonFromCurrentProvisioner(groupNode);
           }
@@ -2408,11 +2481,21 @@ public class GrouperScim2ApiCommands {
 
         previousStartIndex = startIndex;
         
-        // this doesnt increase by pageSize since the server might not support it
-        startIndex = startIndex + resourcesNode.size();
-        
-        if (pageSize == -1 || !foundNewGroup) {
-          return results;
+        if (pageByRequestedCount) {
+          if (pageSize <= 0) {
+            return results;
+          }
+          startIndex = startIndex + pageSize;
+          if (startIndex > totalResults) {
+            return results;
+          }
+        } else {
+          // this doesnt increase by pageSize since the server might not support it
+          startIndex = startIndex + resourcesSize;
+          
+          if (pageSize == -1 || !foundNewGroup) {
+            return results;
+          }
         }
 
         
@@ -2431,7 +2514,11 @@ public class GrouperScim2ApiCommands {
 
   }
 
-  private static void populateMembershipsFromGroup(GrouperScim2MembershipCache grouperScim2MembershipCache, JsonNode groupNode, GrouperScim2Group grouperScimGroup) {
+  private static void populateMembershipsFromGroup(GrouperScim2MembershipCache grouperScim2MembershipCache,
+      JsonNode groupNode, GrouperScim2Group grouperScimGroup, ScimSettings scimSettings) {
+    if (scimSettings != null && scimSettings.isScimUserGroupsRequireAttributes()) {
+      return;
+    }
     String groupId = grouperScimGroup.getId();
     if (grouperScim2MembershipCache != null && StringUtils.isNotBlank(groupId)) {
       grouperScim2MembershipCache.addMembershipsForGroup(groupId);
@@ -2449,9 +2536,66 @@ public class GrouperScim2ApiCommands {
     }
   }
 
-  private static void populateMembershipsFromUser(GrouperScim2MembershipCache grouperScim2MembershipCache, JsonNode userNode, GrouperScim2User grouperScimUser) {
+  /**
+   * Retrieve only memberships, never feed the projected response through user attribute mapping or
+   * user reporting. A successful explicit request may omit groups when the membership set is empty.
+   */
+  public static void retrieveScimUserGroups(String configId, String userId,
+      GrouperScim2MembershipCache membershipCache, ScimSettings scimSettings) {
+    GrouperUtil.assertion(membershipCache != null && StringUtils.isNotBlank(userId),
+        "A membership cache and user id are required to retrieve SCIM user groups.");
+    synchronized (membershipCache.userMembershipLock(userId)) {
+      if (membershipCache.getUserIdsRetrievedMemberships().contains(userId)) {
+        return;
+      }
+      Map<String, Object> debugMap = new LinkedHashMap<String, Object>();
+      debugMap.put("method", "retrieveScimUserGroups");
+      debugMap.put("userId", userId);
+      long startTime = System.nanoTime();
+      try {
+        JsonNode userNode = executeMethod(debugMap, debugLabel(debugMap, "retrieveScimUserGroups"),
+            GrouperHttpMethod.get, configId, "/Users/" + GrouperUtil.escapeUrlEncode(userId)
+                + "?attributes=groups", GrouperUtil.toSet(200), new int[] { -1 }, null, scimSettings);
+        GrouperUtil.assertion(userNode != null && userNode.isObject()
+            && userId.equals(userNode.path("id").asText()),
+            "SCIM user groups response did not contain the requested user id: " + userId);
+        JsonNode groups = userNode.get("groups");
+        GrouperUtil.assertion(groups == null || groups.isArray(),
+            "SCIM user groups response must contain an array, or omit groups for an empty set.");
+        Set<String> groupIds = new HashSet<String>();
+        if (groups != null) {
+          for (JsonNode group : groups) {
+            GrouperUtil.assertion(group.isObject() && group.path("value").isTextual()
+                && StringUtils.isNotBlank(group.path("value").asText()),
+                "SCIM user groups response contains a membership without a group id.");
+            if (!"indirect".equalsIgnoreCase(group.path("type").asText())) {
+              groupIds.add(group.path("value").asText());
+            }
+          }
+        }
+        // Validate the entire response before publishing either memberships or the completed marker.
+        for (String groupId : groupIds) {
+          membershipCache.addMembership(groupId, userId);
+        }
+        membershipCache.addMembershipsForUser(userId);
+        GrouperScim2ProvisioningTargetNativeSync.captureUserMembershipsFromCurrentProvisioner(userId, groupIds);
+      } catch (RuntimeException e) {
+        debugMap.put("exception", GrouperClientUtils.getFullStackTrace(e));
+        throw e;
+      } finally {
+        GrouperScim2Log.scimLog(debugMap, startTime);
+      }
+    }
+  }
+
+  private static void populateMembershipsFromUser(GrouperScim2MembershipCache grouperScim2MembershipCache,
+      JsonNode userNode, GrouperScim2User grouperScimUser, ScimSettings scimSettings) {
     String userId = grouperScimUser.getId();
     if (grouperScim2MembershipCache != null && StringUtils.isNotBlank(userId)) {
+      if (scimSettings != null && scimSettings.isScimUserGroupsRequireAttributes()) {
+        grouperScim2MembershipCache.getUserIdsRetrieved().add(userId);
+        return;
+      }
       grouperScim2MembershipCache.addMembershipsForUser(userId);
       if (userNode.has("groups")) {
         ArrayNode groupsNode = GrouperUtil.jsonJacksonGetArrayNode(userNode, "groups");

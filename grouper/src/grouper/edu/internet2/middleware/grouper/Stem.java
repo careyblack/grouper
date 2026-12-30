@@ -131,6 +131,7 @@ import edu.internet2.middleware.grouper.misc.E;
 import edu.internet2.middleware.grouper.misc.GrouperDAOFactory;
 import edu.internet2.middleware.grouper.misc.GrouperHasContext;
 import edu.internet2.middleware.grouper.misc.GrouperObject;
+import edu.internet2.middleware.grouper.misc.GrouperObjectIdValidator;
 import edu.internet2.middleware.grouper.misc.GrouperSessionHandler;
 import edu.internet2.middleware.grouper.misc.GrouperVersion;
 import edu.internet2.middleware.grouper.misc.M;
@@ -597,6 +598,8 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
    */
   public AttributeDefName addChildAttributeDefName(AttributeDef attributeDef, String extension, String displayExtension, String uuid) 
     throws InsufficientPrivilegeException {
+    // Security: a caller-chosen uuid for a new attribute def name must be a safe identifier
+    GrouperObjectIdValidator.assertValidNewId("attributeDefName", StringUtils.trimToNull(uuid));
     return this.internal_addChildAttributeDefName(GrouperSession.staticGrouperSession(true), attributeDef,
         extension, displayExtension, StringUtils.trimToNull(uuid), null);
   }
@@ -623,6 +626,10 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
   public Stem addChildStem(String extension, String displayExtension, String uuid, boolean failIfExists) 
     throws  InsufficientPrivilegeException,
             StemAddException {
+    // Security: a caller-chosen uuid for a new folder must be a safe identifier.  Checked even when
+    // the folder already exists and failIfExists is false (then nothing is created), so a bad id
+    // is refused the same way whatever is in the registry
+    GrouperObjectIdValidator.assertValidNewId("folder", uuid);
     return internal_addChildStem(GrouperSession.staticGrouperSession(), extension, displayExtension, uuid, true, failIfExists);
   } 
   
@@ -2599,6 +2606,18 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
                   Stem.this, session.getSubject())) {
                 throw new InsufficientPrivilegeException(E.CANNOT_CREATE + errorMessageSuffix);
               }
+              // Security: a new name in an attribute definition needs ATTR_ADMIN on that
+              // definition, not just CREATE on the folder (the UI and AttributeDefNameSave already
+              // require it; this covers the public Stem API, e.g. from GSH, for both
+              // addChildAttributeDefName overloads).  Checked before anything is written.  Root and
+              // wheel pass; XML import, GrouperCheckConfig and the loader run as root
+              if (attributeDef == null) {
+                throw new AttributeDefNameAddException("attributeDef is required" + errorMessageSuffix);
+              }
+              if (!PrivilegeHelper.canAttrAdmin(session, attributeDef, session.getSubject())) {
+                throw new InsufficientPrivilegeException("Subject cannot ATTR_ADMIN the attribute definition "
+                    + attributeDef.getName() + errorMessageSuffix);
+              }
               GrouperValidator v = AddAttributeDefNameValidator.validate(Stem.this, extension);
               if (v.isInvalid()) {
                 throw new AttributeDefNameAddException( v.getErrorMessage() + errorMessageSuffix );
@@ -2706,12 +2725,15 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
                               
               //CH 20080220: this will start saving the attributeDef
               GrouperDAOFactory.getFactory().getStem().createChildAttributeDef( Stem.this, attributeDef );
-                
-              //default action
-              attributeDef.getAttributeDefActionDelegate().addAction("assign");
-              
-              //grant privs
+
+              //grant privs (before the default action, so the creator is ATTR_ADMIN when it is added)
               _grantDefaultPrivsUponCreate(attributeDef);
+
+              //default action.  internal_addAction since changing actions now needs ATTR_ADMIN
+              //(GRP-7574), and a creator whose ATTR_ADMIN comes from an inherited privilege rule
+              //only gets it when the attributeDefCreate rule fires below.  The creator was
+              //already authorized by the CREATE check above, and the definition is new.
+              attributeDef.getAttributeDefActionDelegate().internal_addAction("assign", null);
               
               //fire a rule
               RulesAttributeDefBean rulesAttributeDefBean = new RulesAttributeDefBean(attributeDef);
@@ -5361,9 +5383,68 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
       this.attributeDefNameCount = attributeDefNameCount1;
     }
 
+    /**
+     * local entity count total (even ones not allowed to delete)
+     */
+    private int entityCountTotal;
+
+    /**
+     * local entity count total (even ones not allowed to delete)
+     * @return the entityCountTotal
+     */
+    public int getEntityCountTotal() {
+      return this.entityCountTotal;
+    }
+
+    /**
+     * local entity count total (even ones not allowed to delete)
+     * @param entityCountTotal1 the entityCountTotal to set
+     */
+    public void setEntityCountTotal(int entityCountTotal1) {
+      this.entityCountTotal = entityCountTotal1;
+    }
+
+    /**
+     * local entity count
+     */
+    private int entityCount;
+
+    /**
+     * local entity count
+     * @return the entityCount
+     */
+    public int getEntityCount() {
+      return this.entityCount;
+    }
+
+    /**
+     * local entity count
+     * @param entityCount1 the entityCount to set
+     */
+    public void setEntityCount(int entityCount1) {
+      this.entityCount = entityCount1;
+    }
+
     private Set<AttributeDef> attributeDefs;
     private Set<Stem> stems;
     private Set<Group> groups;
+    private Set<Group> entities;
+
+    /**
+     * local entities to be deleted
+     * @return the entities
+     */
+    public Set<Group> getEntities() {
+      return this.entities;
+    }
+
+    /**
+     * local entities to be deleted
+     * @param entities1 the entities to set
+     */
+    public void setEntities(Set<Group> entities1) {
+      this.entities = entities1;
+    }
 
     
     public Set<AttributeDef> getAttributeDefs() {
@@ -5440,6 +5521,12 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
       Set<Group> groups = deleteGroups(printOutput, testOnly, Scope.ONE);
   
       stemObliterateResults.setGroupCount(stemObliterateResults.getGroupCount() + GrouperUtil.length(groups));
+    }
+    
+    {
+      Set<Group> entities = deleteEntities(printOutput, testOnly, Scope.ONE);
+  
+      stemObliterateResults.setEntityCount(stemObliterateResults.getEntityCount() + GrouperUtil.length(entities));
     }
     
     {
@@ -5550,6 +5637,13 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
     stemObliterateResults.setGroups(groups);
 
     queryOptions = new QueryOptions().retrieveCount(true).retrieveResults(true);
+    Set<Group> entities = new GroupFinder().assignStemScope(scope).assignParentStemId(this.uuid)
+        .assignPrivileges(AccessPrivilege.ADMIN_PRIVILEGES).addTypeOfGroup(TypeOfGroup.entity)
+        .assignQueryOptions(queryOptions).findGroups();
+    stemObliterateResults.setEntityCount(GrouperUtil.intValue(queryOptions.getCount(), -1));
+    stemObliterateResults.setEntities(entities);
+
+    queryOptions = new QueryOptions().retrieveCount(true).retrieveResults(true);
     Set<Stem> stems = new StemFinder().assignStemScope(scope).assignParentStemId(this.uuid)
         .assignPrivileges(NamingPrivilege.ADMIN_PRIVILEGES)
         .assignQueryOptions(queryOptions).findStems();
@@ -5569,6 +5663,7 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
       stemObliterateResults.setAttributeDefNameCountTotal(stemObliterateResults.getAttributeDefNameCount());
       stemObliterateResults.setStemCountTotal(stemObliterateResults.getStemCount());
       stemObliterateResults.setGroupCountTotal(stemObliterateResults.getGroupCount());
+      stemObliterateResults.setEntityCountTotal(stemObliterateResults.getEntityCount());
       return true;
     }
 
@@ -5591,6 +5686,11 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
         Set<Group> groups2 = new GroupFinder().assignStemScope(scope).assignParentStemId(Stem.this.uuid)
             .assignQueryOptions(queryOptions).findGroups();
         stemObliterateResults.setGroupCountTotal(GrouperUtil.intValue(queryOptions.getCount(), -1));
+
+        queryOptions = new QueryOptions().retrieveCount(true).retrieveResults(true);
+        new GroupFinder().assignStemScope(scope).assignParentStemId(Stem.this.uuid)
+            .addTypeOfGroup(TypeOfGroup.entity).assignQueryOptions(queryOptions).findGroups();
+        stemObliterateResults.setEntityCountTotal(GrouperUtil.intValue(queryOptions.getCount(), -1));
 
         queryOptions = new QueryOptions().retrieveCount(true).retrieveResults(true);
         Set<Stem> stems2 = new StemFinder().assignStemScope(scope).assignParentStemId(Stem.this.uuid)
@@ -5617,6 +5717,9 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
       return false;
     }
     if (stemObliterateResults.getGroupCount() != stemObliterateResults.getGroupCountTotal()) {
+      return false;
+    }
+    if (stemObliterateResults.getEntityCount() != stemObliterateResults.getEntityCountTotal()) {
       return false;
     }
     return true;
@@ -5723,6 +5826,38 @@ public class Stem extends GrouperAPI implements GrouperHasContext, Owner,
           }
         }
         groupIterator.remove();
+      }
+    }
+    
+    return deletedObjects;
+    
+  }
+
+  /**
+   * @param printOutput
+   * @param testOnly
+   * @param scope 
+   * @return local entities deleted or would be deleted
+   */
+  public Set<Group> deleteEntities(final boolean printOutput, final boolean testOnly, Scope scope) {
+    Set<Group> entities = new GroupFinder().assignStemScope(scope).assignParentStemId(this.uuid)
+        .assignPrivileges(AccessPrivilege.ADMIN_PRIVILEGES).addTypeOfGroup(TypeOfGroup.entity).findGroups();
+    
+    Set<Group> deletedObjects = new HashSet<Group>();
+    
+    for (Group entity : GrouperUtil.nonNull(entities)) {
+      
+      deletedObjects.add(entity);
+      
+      if (!testOnly) {
+        entity.delete();
+      }
+      if (printOutput) {
+        if (testOnly) {
+          System.out.println("Would be done deleting " + entity.getTypeOfGroup() + ": " + entity.getName());
+        } else {
+          System.out.println("Done deleting " + entity.getTypeOfGroup() + ": " + entity.getName());
+        }
       }
     }
     

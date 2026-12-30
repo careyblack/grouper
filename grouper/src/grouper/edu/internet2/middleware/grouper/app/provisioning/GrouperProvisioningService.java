@@ -528,8 +528,11 @@ public class GrouperProvisioningService {
     for (AttributeAssign attributeAssign: GrouperUtil.nonNull(attributeAssigns)) {
       
       AttributeAssignValue attributeAssignValue = attributeAssign.getAttributeValueDelegate().retrieveAttributeAssignValue(provisioningConfigStemName()+":"+PROVISIONING_TARGET);
+      // an assignment with no target name is not the one being looked for: skip it and keep looking.  Returning
+      // null here made the answer depend on the iteration order of the set, so a save could miss the existing
+      // assignment, add a second one, and report a change when nothing changed
       if (attributeAssignValue == null || StringUtils.isBlank(attributeAssignValue.getValueString())) {
-        return null;
+        continue;
       }
       
       String targetNameFromDB = attributeAssignValue.getValueString();
@@ -632,10 +635,15 @@ public class GrouperProvisioningService {
       return true;
     }
     
-    if (one.getMetadataNameValues() != null && two.getMetadataNameValues() == null) return true;
-    if (one.getMetadataNameValues() == null && two.getMetadataNameValues() != null) return true;
-    if (one.getMetadataNameValues() != null && two.getMetadataNameValues() != null) {
-      return !one.getMetadataNameValues().equals(two.getMetadataNameValues());
+    // no metadata is the same whether it is null or an empty map: a value read back from the database has an empty
+    // map (the field default), while a caller that has no metadata may pass null
+    Map<String, Object> oneMetadata = one.getMetadataNameValues();
+    Map<String, Object> twoMetadata = two.getMetadataNameValues();
+    boolean oneMetadataEmpty = oneMetadata == null || oneMetadata.isEmpty();
+    boolean twoMetadataEmpty = twoMetadata == null || twoMetadata.isEmpty();
+    if (oneMetadataEmpty != twoMetadataEmpty) return true;
+    if (!oneMetadataEmpty) {
+      return !oneMetadata.equals(twoMetadata);
     }
     
     return false;
@@ -2214,7 +2222,9 @@ public class GrouperProvisioningService {
       return false; // only grouper system admin is allowed when no specific group is allowed to assign the given target
     }
     
-    MultiKey multiKey = new MultiKey(groupAllowedToAssign, subject.getId());
+    // subjects are identified by source and id: key by both so one source's decision
+    // cannot answer for a different subject with the same id in another source
+    MultiKey multiKey = new MultiKey(groupAllowedToAssign, subject.getSourceId(), subject.getId());
     
     Boolean isEditable = editableGroupToSubject.get(multiKey);
     if (isEditable != null) {
@@ -2267,7 +2277,9 @@ public class GrouperProvisioningService {
       return false;
     }
     
-    MultiKey multiKey = new MultiKey(groupAllowedToView, subject.getId());
+    // subjects are identified by source and id: key by both so one source's decision
+    // cannot answer for a different subject with the same id in another source
+    MultiKey multiKey = new MultiKey(groupAllowedToView, subject.getSourceId(), subject.getId());
     
     Boolean isViewable = viewableGroupToSubject.get(multiKey);
     if (isViewable != null) {

@@ -47,6 +47,7 @@ ${grouper:title('gshTemplateConfigsPageTitle')}
                       <option value="customUi" ${grouperRequestContainer.gshTemplateContainer.filterTemplateType == 'customUi' ? 'selected' : ''}>customUi</option>
                       <option value="daemon" ${grouperRequestContainer.gshTemplateContainer.filterTemplateType == 'daemon' ? 'selected' : ''}>daemon</option>
                       <option value="daemonChangeLog" ${grouperRequestContainer.gshTemplateContainer.filterTemplateType == 'daemonChangeLog' ? 'selected' : ''}>daemonChangeLog</option>
+                      <option value="externalSystem" ${grouperRequestContainer.gshTemplateContainer.filterTemplateType == 'externalSystem' ? 'selected' : ''}>externalSystem</option>
                       <option value="gsh" ${grouperRequestContainer.gshTemplateContainer.filterTemplateType == 'gsh' ? 'selected' : ''}>gsh</option>
                       <option value="hook" ${grouperRequestContainer.gshTemplateContainer.filterTemplateType == 'hook' ? 'selected' : ''}>hook</option>
                       <option value="library" ${grouperRequestContainer.gshTemplateContainer.filterTemplateType == 'library' ? 'selected' : ''}>library</option>
@@ -173,6 +174,10 @@ ${grouper:title('gshTemplateConfigsPageTitle')}
                                </c:if>
                                <c:if test="${not guiGshTemplateConfiguration.defaultRunButtonResolutionError and guiGshTemplateConfiguration.gshTemplateConfiguration.defaultRunButtonType == 'folder'}">
                                 <li><a id="stemTemplateActionsRunTemplateButton" href="?operation=UiV2Template.newTemplate&stemId=${guiGshTemplateConfiguration.defaultRunButtonTargetId}&templateType=${guiGshTemplateConfiguration.gshTemplateConfiguration.configId}" onclick="return handleGuiV2LinkClick(event, 'operation=UiV2Template.newTemplate&stemId=${guiGshTemplateConfiguration.defaultRunButtonTargetId}&templateType=${guiGshTemplateConfiguration.gshTemplateConfiguration.configId}');">${textContainer.text['gshTemplatesTableRunTemplateActionOption'] }</a></li>
+                               </c:if>
+                               <%-- GRP-7598: no default Run group or folder, and allowUiFromNoOwner: run with no owner on the simplified screen --%>
+                               <c:if test="${guiGshTemplateConfiguration.runButtonNoOwner}">
+                                <li><a id="noOwnerTemplateActionsRunTemplateButton" href="UiV2Main.indexGshSimplifiedUi?operation=UiV2Template.newTemplateSimplifiedUi&templateType=${guiGshTemplateConfiguration.gshTemplateConfiguration.configId}">${textContainer.text['gshTemplatesTableRunTemplateActionOption'] }</a></li>
                                </c:if>
                                <li><button type="button" class="grouper-menuitem" onclick="ajax('../app/UiV2Template.test?gshTemplateConfigId=${guiGshTemplateConfiguration.gshTemplateConfiguration.configId}'); return false;"
                                     >${textContainer.text['gshTemplatesTableTestActionOption'] }</button></li>

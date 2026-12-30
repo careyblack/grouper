@@ -56,6 +56,7 @@ public class GrouperMcpToolNames {
     // readonly
     toolNames.add("doc_search");
     toolNames.add("attribute_def_name_find");
+    toolNames.add("attribute_def_find");
     toolNames.add("group_find");
     toolNames.add("folder_find");
     toolNames.add("attribute_assignment_get");
@@ -67,8 +68,13 @@ public class GrouperMcpToolNames {
     toolNames.add("entity_get");
     toolNames.add("entity_whoami");
     toolNames.add("group_has_member");
+    toolNames.add("membership_trace");
     toolNames.add("institutional_tools");
     toolNames.add("recipe");
+    // get is a read, the other actions are writes (GRP-7607)
+    toolNames.add("attribute_def_action");
+    toolNames.add("attribute_def_scope");
+    toolNames.add("attribute_def_name_implication");
 
     // readwrite
     toolNames.add("group_add_member");
@@ -79,6 +85,10 @@ public class GrouperMcpToolNames {
     toolNames.add("folder_save");
     toolNames.add("group_delete");
     toolNames.add("group_save");
+    toolNames.add("attribute_def_save");
+    toolNames.add("attribute_def_name_save");
+    toolNames.add("attribute_def_delete");
+    toolNames.add("attribute_def_name_delete");
 
     // sql readonly
     toolNames.add("sql_get_schema");
@@ -90,6 +100,7 @@ public class GrouperMcpToolNames {
     toolNames.add("admin_daemon_logs");
     toolNames.add("admin_config_search");
     toolNames.add("admin_daemon_names");
+    toolNames.add("admin_daemon_status");
     toolNames.add("ldap");
     toolNames.add("admin_daemon_job_run");
 

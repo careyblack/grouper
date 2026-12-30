@@ -34,8 +34,15 @@ public class AllProvisioningTests {
   public static Test suite() {
     TestSuite suite = new TestSuite("Test for edu.internet2.middleware.grouper.loader.db");
     //$JUnit-BEGIN$
+    suite.addTestSuite(ConnectorGroupCacheConfigIdTest.class);
+    suite.addTestSuite(DeleteOldSyncLogsDaemonTest.class);
+    suite.addTestSuite(GrouperProvisioningDataIndexTest.class);
+    suite.addTestSuite(GrouperProvisioningDiagnosticsReportEscapeTest.class);
+    suite.addTestSuite(GrouperProvisioningLogicTest.class);
     suite.addTestSuite(GrouperProvisioningObjectMetadataTest.class);
+    suite.addTestSuite(GrouperProvisioningServiceTargetCacheSourceTest.class);
     suite.addTestSuite(GrouperProvisioningServiceTest.class);
+    suite.addTestSuite(ProvisionableGroupSaveMetadataRulesTest.class);
     suite.addTestSuite(ProvisionerConfigurationTest.class);
     suite.addTestSuite(PspngToNewProvisioningAttributeConversionTest.class);
     suite.addTestSuite(GrouperProvisioningAttributePropagationTest.class);
@@ -44,9 +51,19 @@ public class AllProvisioningTests {
     suite.addTestSuite(ProvisionableStemFinderTest.class);
     suite.addTestSuite(ProvisionableGroupFinderTest.class);
     suite.addTestSuite(ProvisioningGroupTest.class);
+    suite.addTestSuite(ProvisioningMembershipSharedKeysTest.class);
+    suite.addTestSuite(ProvisioningUpdatableAttributeAndValueTest.class);
     suite.addTestSuite(GrouperProvisioningNativeAttributeConfigTest.class);
     suite.addTestSuite(GrouperProvisioningCrudOperationOrderTest.class);
     //$JUnit-END$
+    // manual: provisioner suites that need the mock-services Tomcat, run AllProvisioningTestsManual directly
+    //suite.addTest(AllProvisioningTestsManual.suite());
+    // manual: needs the mock-services Tomcat, intentionally not in AllTests (GRP-7048, see its javadoc)
+    //suite.addTest(FullSyncFromSyncBackSuite.suite());
+    // manual harness of the main provisioning suites, run it directly
+    //suite.addTest(ProvisioningHarness.suite());
+    // manual harness that duplicates the per-protocol sync-back tests (see its javadoc), run it directly
+    //suite.addTest(SyncBackAllProtocolsTestHarness.suite());
     return suite;
   }
 

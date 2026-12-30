@@ -125,6 +125,7 @@ import edu.internet2.middleware.grouper.rules.RuleApi;
 import edu.internet2.middleware.grouper.rules.RuleConfig;
 import edu.internet2.middleware.grouper.rules.RuleDefinition;
 import edu.internet2.middleware.grouper.rules.RuleEngine;
+import edu.internet2.middleware.grouper.rules.InheritedPrivilegeRuleOwnership;
 import edu.internet2.middleware.grouper.rules.RuleFinder;
 import edu.internet2.middleware.grouper.rules.RulePattern;
 import edu.internet2.middleware.grouper.rules.RuleService;
@@ -908,13 +909,10 @@ public class UiV2Stem {
       
       int changes = 0;
       
+      // revoke all is every folder privilege, including stem view
       Privilege[] privileges = assignAll ? (assign ? new Privilege[]{
-          NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ADMINS)} : new Privilege[]{
-          NamingPrivilege.listToPriv(Field.FIELD_NAME_CREATORS),
-          NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ADMINS),
-          NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ATTR_READERS),
-          NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ATTR_UPDATERS)
-          } ) : new Privilege[]{NamingPrivilege.listToPriv(fieldName)};
+          NamingPrivilege.listToPriv(Field.FIELD_NAME_STEM_ADMINS)}
+          : Privilege.getNamingPrivs().toArray(new Privilege[0]) ) : new Privilege[]{NamingPrivilege.listToPriv(fieldName)};
       
       for (Member member : members) {
         
@@ -1248,22 +1246,23 @@ public class UiV2Stem {
       if (stem != null) {
         grouperRequestContainer.getStemContainer().setGuiStem(new GuiStem(stem));      
   
-        if (requireStemPrivilege && !grouperRequestContainer.getStemContainer().isCanAdminPrivileges()) {
-          
-          guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error, 
-              TextContainer.retrieveFromRequest().getText().get("stemNotAllowedToAdminStem")));
-          addedError = true;
-  
-        } else if (requireCreateGroupPrivilege && !grouperRequestContainer.getStemContainer().isCanCreateGroups()) {
-  
-          guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error, 
-              TextContainer.retrieveFromRequest().getText().get("stemNotAllowedToCreateGroupsStem")));
-          addedError = true;
-  
-        } else if (!grouperRequestContainer.getStemContainer().isCanViewPrivileges()) {
-          guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error, 
+        // check view first: the admin and create messages show the folder name
+        if (!grouperRequestContainer.getStemContainer().isCanViewPrivileges()) {
+          guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error,
               TextContainer.retrieveFromRequest().getText().get("stemCantFindStem")));
           addedError = true;
+        } else if (requireStemPrivilege && !grouperRequestContainer.getStemContainer().isCanAdminPrivileges()) {
+
+          guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error,
+              TextContainer.retrieveFromRequest().getText().get("stemNotAllowedToAdminStem")));
+          addedError = true;
+
+        } else if (requireCreateGroupPrivilege && !grouperRequestContainer.getStemContainer().isCanCreateGroups()) {
+
+          guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error,
+              TextContainer.retrieveFromRequest().getText().get("stemNotAllowedToCreateGroupsStem")));
+          addedError = true;
+
         } else {
           result.setStem(stem);
           List<GrouperObjectTypesAttributeValue> attributeValuesForGroup = GrouperObjectTypesConfiguration.getGrouperObjectTypesAttributeValues(stem);
@@ -1776,7 +1775,8 @@ public class UiV2Stem {
               TextContainer.retrieveFromRequest().getText().get("stemGroupMembershipsInFolderExportStartTime"),
               TextContainer.retrieveFromRequest().getText().get("stemGroupMembershipsInFolderExportEndTime"));
           for (GuiPITMembershipView guiPITMembershipView : guiPITMembershipViews) {
-            String entityName = guiPITMembershipView.getGuiSubject().getScreenLabelShort2noLink();
+            // plain text label for the csv (the noLink label is html markup for the screen)
+            String entityName = guiPITMembershipView.getGuiSubject().getScreenLabelShort2();
             GuiGroup ownerGuiGroup = ownerGuiGroupByPitView.get(guiPITMembershipView);
             String folderName = ownerGuiGroup != null && ownerGuiGroup.getParentGuiStem() != null 
                 ? ownerGuiGroup.getParentGuiStem().getStem().getDisplayName() : "";
@@ -2024,9 +2024,25 @@ public class UiV2Stem {
       {
         Set<GuiRuleDefinition> guiRuleDefinitions = existingPrivilegeInheritedGuiRuleDefinitions(stem);
         for (GuiRuleDefinition guiRuleDefinition : GrouperUtil.nonNull(guiRuleDefinitions)) {
+          // the finders also return ancestor folders' rules; only rules owned by this exact folder can be removed here
+          if (!InheritedPrivilegeRuleOwnership.isOwnedByStem(guiRuleDefinition.getRuleDefinition(), stem.getId())) {
+            continue;
+          }
           assignIdToGuiRuleDefinition.put(guiRuleDefinition.getRuleDefinition().getAttributeAssignType().getId(), guiRuleDefinition);
         }
       }
+
+      // all or nothing: if any requested id is not a rule owned by this folder, remove nothing
+      int unownedRuleIdCount = InheritedPrivilegeRuleOwnership.countUnownedRuleIds(ruleAttributeAssignIds, 
+          assignIdToGuiRuleDefinition.keySet(), stem.getId(), loggedInSubject);
+      if (unownedRuleIdCount > 0) {
+        GrouperRequestContainer.retrieveFromRequestOrCreate().getStemContainer().setSuccessCount(0);
+        GrouperRequestContainer.retrieveFromRequestOrCreate().getStemContainer().setFailureCount(unownedRuleIdCount);
+        guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error, 
+            TextContainer.retrieveFromRequest().getText().get("stemPrivilegesInheritedRemoveErrors")));
+        return;
+      }
+      final String ruleOwnerStemId = stem.getId();
       
       final Set<GuiRuleDefinition> guiRuleDefinitionsToDelete = new HashSet<GuiRuleDefinition>();
       
@@ -2045,6 +2061,9 @@ public class UiV2Stem {
                 continue;
               }
               
+              // re-check ownership from the database in the same root callback as the delete
+              InheritedPrivilegeRuleOwnership.assertAttributeAssignIdOwnedByStem(ruleAttributeAssignId, ruleOwnerStemId);
+
               guiRuleDefinitionsToDelete.add(guiRuleDefinition);
               guiRuleDefinition.getRuleDefinition().getAttributeAssignType().delete();
 
@@ -2570,6 +2589,8 @@ public class UiV2Stem {
     stemDeleteContainer.setAttributeDefNameCountTotal(stemObliterateResults.getAttributeDefNameCountTotal());
     stemDeleteContainer.setGroupCount(stemObliterateResults.getGroupCount());
     stemDeleteContainer.setGroupCountTotal(stemObliterateResults.getGroupCountTotal());
+    stemDeleteContainer.setEntityCount(stemObliterateResults.getEntityCount());
+    stemDeleteContainer.setEntityCountTotal(stemObliterateResults.getEntityCountTotal());
     stemDeleteContainer.setStemCount(stemObliterateResults.getStemCount());
     stemDeleteContainer.setStemCountTotal(stemObliterateResults.getStemCountTotal());
 
@@ -2627,6 +2648,14 @@ public class UiV2Stem {
         }
         
         {
+          String stemDeleteEntities = request.getParameter("stemDeleteEntitiesName");
+          stemDeleteContainer.setObliterateEntities(GrouperUtil.booleanValue(stemDeleteEntities, false));
+          if (GrouperUtil.booleanValue(stemDeleteEntities, false)) {
+            grouperObjectsForRules.addAll(GrouperUtil.nonNull(stemObliterateResults.getEntities()));
+          }
+        }
+        
+        {
           String stemDeleteAttributeDefs = request.getParameter("stemDeleteAttributeDefsName");
           stemDeleteContainer.setObliterateAttributeDefs(GrouperUtil.booleanValue(stemDeleteAttributeDefs, false));
           if (GrouperUtil.booleanValue(stemDeleteAttributeDefs, false)) {
@@ -2668,6 +2697,7 @@ public class UiV2Stem {
         Set<GrouperObject> grouperObjectsForRules = new HashSet<>();
         grouperObjectsForRules.addAll(GrouperUtil.nonNull(stemObliterateResults.getStems()));
         grouperObjectsForRules.addAll(GrouperUtil.nonNull(stemObliterateResults.getGroups()));
+        grouperObjectsForRules.addAll(GrouperUtil.nonNull(stemObliterateResults.getEntities()));
         grouperObjectsForRules.addAll(GrouperUtil.nonNull(stemObliterateResults.getAttributeDefs()));
         grouperObjectsForRules.add(stem);
         
@@ -2740,12 +2770,10 @@ public class UiV2Stem {
 
       final RuntimeException[] RUNTIME_EXCEPTION = new RuntimeException[1];
       final boolean[] FINISHED = new boolean[]{false};
+      final boolean[] SUCCESS = new boolean[]{false};
       
       final Stem STEM = stem;
 
-      //go to the view stem screen for the parent since this stem is deleted
-      guiResponseJs.addAction(GuiScreenAction.newScript("guiV2link('operation=UiV2Stem.viewStem&stemId=" + stem.getParentUuid() + "')"));
-  
       final List<String> messages = new ArrayList<String>();
       
       final GrouperSession GROUPER_SESSION = grouperSession;
@@ -2761,7 +2789,7 @@ public class UiV2Stem {
 
           try {
             
-            stemDeleteSubmitHelper(STEM, stemDeleteContainer, loggedInSubject, messages, TEXT_CONTAINER_MAP);
+            SUCCESS[0] = stemDeleteSubmitHelper(STEM, stemDeleteContainer, loggedInSubject, messages, TEXT_CONTAINER_MAP);
             FINISHED[0] = true;
 
           } catch (RuntimeException re) {
@@ -2778,6 +2806,16 @@ public class UiV2Stem {
       GrouperFuture<Void> grouperFuture = GrouperUtil.executorServiceSubmit(GrouperUtil.retrieveExecutorService(), grouperCallable);
 
       GrouperFuture.waitForJob(grouperFuture, 60);
+
+      if (FINISHED[0] && !SUCCESS[0]) {
+
+        guiResponseJs.addAction(GuiScreenAction.newScript("guiV2link('operation=UiV2Stem.viewStem&stemId=" + stem.getId() + "')"));
+        guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error, GrouperUtil.join(messages.iterator(), "<br />")));
+        return;
+      }
+
+      //go to the view stem screen for the parent since this stem is deleted
+      guiResponseJs.addAction(GuiScreenAction.newScript("guiV2link('operation=UiV2Stem.viewStem&stemId=" + stem.getParentUuid() + "')"));
 
       if (RUNTIME_EXCEPTION[0] != null) {
         throw RUNTIME_EXCEPTION[0];
@@ -2804,6 +2842,12 @@ public class UiV2Stem {
         if ((StringUtils.equals(stemDeleteContainer.getObliterateType(), "obliterateAll") || stemDeleteContainer.isObliterateGroups()) && stemDeleteContainer.getGroupCount() >= 0) {
 
           messages.add(TextContainer.retrieveFromRequest().getText().get("stemDeleteGroupsSuccess"));
+          
+        }
+
+        if ((StringUtils.equals(stemDeleteContainer.getObliterateType(), "obliterateAll") || stemDeleteContainer.isObliterateEntities()) && stemDeleteContainer.getEntityCount() > 0) {
+
+          messages.add(TextContainer.retrieveFromRequest().getText().get("stemDeleteEntitiesSuccess"));
           
         }
 
@@ -2837,8 +2881,9 @@ public class UiV2Stem {
    * @param loggedInSubject 
    * @param messages 
    * @param textContainerMap
+   * @return true if the delete succeeded, false if an error message was added to messages
    */
-  public void stemDeleteSubmitHelper(final Stem stem, final StemDeleteContainer stemDeleteContainer, final Subject loggedInSubject, List<String> messages, Map<String, String> textContainerMap) {
+  public boolean stemDeleteSubmitHelper(final Stem stem, final StemDeleteContainer stemDeleteContainer, final Subject loggedInSubject, List<String> messages, Map<String, String> textContainerMap) {
     
     try {
       
@@ -2852,6 +2897,10 @@ public class UiV2Stem {
         } else if (stemDeleteContainer.isObliterateGroupMemberships()) {
           Set<Group> groups = stem.deleteGroupMemberships(false, false, stemScope);
           stemDeleteContainer.setGroupCount(GrouperUtil.length(groups));
+        }
+        if (stemDeleteContainer.isObliterateEntities()) {
+          Set<Group> entities = stem.deleteEntities(false, false, stemScope);
+          stemDeleteContainer.setEntityCount(GrouperUtil.length(entities));
         }
         if (stemDeleteContainer.isObliterateAttributeDefs()) {
           Set<AttributeDef> attributeDefs = stem.deleteAttributeDefs(false, false, stemScope);
@@ -2883,6 +2932,8 @@ public class UiV2Stem {
         
         stemDeleteContainer.setGroupCount(stemObliterateResults.getGroupCount());
 
+        stemDeleteContainer.setEntityCount(stemObliterateResults.getEntityCount());
+
         stemDeleteContainer.setAttributeDefCount(stemObliterateResults.getAttributeDefCount());
         
         stemDeleteContainer.setAttributeDefNameCount(stemObliterateResults.getAttributeDefNameCount());
@@ -2906,7 +2957,7 @@ public class UiV2Stem {
       LOG.warn("Insufficient privilege exception for stem delete: " + SubjectHelper.getPretty(loggedInSubject), ipe);
       
       messages.add(textContainerMap.get("stemDeleteInsufficientPrivileges"));
-      return;
+      return false;
 
     } catch (StemDeleteException sde) {
       
@@ -2914,10 +2965,10 @@ public class UiV2Stem {
       
       messages.add(textContainerMap.get("stemErrorCantDelete"));
 
-      return;
+      return false;
 
     }
-    
+    return true;
   }
   
   /**
@@ -3752,7 +3803,9 @@ public class UiV2Stem {
     try {
       grouperSession = GrouperSession.start(loggedInSubject);
 
-      stem = retrieveStemHelper(request, false).getStem();
+      // security: the folder audit export needs STEM_ADMIN, the same as viewAudits and viewAuditsFilter,
+      // not only VIEW of the folder or of an object in it
+      stem = retrieveStemHelper(request, true).getStem();
 
       if (stem == null) {
         return;
@@ -5049,6 +5102,10 @@ public class UiV2Stem {
 
       String stemScopeString = stem.getName() + ":%";
 
+      // security: seeing the folder is not READ on every group in it; count only membership activity
+      // of the descendant groups the user can READ (the group chart needs READ on the group too)
+      StemHistoryChartGroupFilter stemHistoryChartGroupFilter = new StemHistoryChartGroupFilter(stem, loggedInSubject);
+
       // If there was no input start date, get the earliest date among all activity, direct/indirect, members/privileges
       if (dateFromDate == null) {
         String activityQuery = """
@@ -5058,7 +5115,7 @@ public class UiV2Stem {
         where g.name like ?
       """;
 
-        Long dateFloorMillis = new GcDbAccess().sql(activityQuery).addBindVar(stemScopeString).select(Long.class);
+        Long dateFloorMillis = stemHistoryChartGroupFilter.selectMin(activityQuery, stemScopeString);
         if (dateFloorMillis == null) {
           // no member data
           guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.info, "No data for this time period"));
@@ -5087,11 +5144,8 @@ public class UiV2Stem {
       List<Integer> directAddData = new ArrayList<>(Collections.nCopies(numBuckets, 0));
       List<Integer> indirectAddData = new ArrayList<>(Collections.nCopies(numBuckets, 0));
 
-      List<Object[]>  memberAddQueryResults = new GcDbAccess().sql(memberAddQuery)
-              .addBindVar(stemScopeString)
-              .addBindVar(dateFromEpoch * 1e6)
-              .addBindVar(dateToEpoch * 1e6)
-              .selectList(Object[].class);
+      List<Object[]>  memberAddQueryResults = stemHistoryChartGroupFilter.selectRows(memberAddQuery,
+              stemScopeString, dateFromEpoch * 1e6, dateToEpoch * 1e6);
 
       for (Object[] row : memberAddQueryResults) {
         long epoch = ((BigDecimal) row[0]).longValueExact();
@@ -5126,11 +5180,8 @@ public class UiV2Stem {
       List<Integer> directDeleteData = new ArrayList<>(Collections.nCopies(numBuckets, 0));
       List<Integer> indirectDeleteData = new ArrayList<>(Collections.nCopies(numBuckets, 0));
 
-      List<Object[]>  memberDeleteQueryResults = new GcDbAccess().sql(memberDeleteQuery)
-              .addBindVar(stemScopeString)
-              .addBindVar(dateFromEpoch * 1e6)
-              .addBindVar(dateToEpoch * 1e6)
-              .selectList(Object[].class);
+      List<Object[]>  memberDeleteQueryResults = stemHistoryChartGroupFilter.selectRows(memberDeleteQuery,
+              stemScopeString, dateFromEpoch * 1e6, dateToEpoch * 1e6);
 
       for (Object[] row : memberDeleteQueryResults) {
         long epoch = ((BigDecimal) row[0]).longValueExact();

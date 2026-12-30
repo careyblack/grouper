@@ -79,10 +79,13 @@ import edu.internet2.middleware.grouper.dataField.GrouperDataFieldConfig;
 import edu.internet2.middleware.grouper.dataField.GrouperDataFieldType;
 import edu.internet2.middleware.grouper.dataField.GrouperDataFieldWrapper;
 import edu.internet2.middleware.grouper.dataField.GrouperDataRow;
+import edu.internet2.middleware.grouper.dataField.GrouperDataRowConfig;
 import edu.internet2.middleware.grouper.dataField.GrouperDataRowWrapper;
+import edu.internet2.middleware.grouper.dataField.GrouperDataPrivacyRealmAccess;
 import edu.internet2.middleware.grouper.dataField.GrouperPrivacyRealmConfig;
 import edu.internet2.middleware.grouper.ddl.GrouperDdlUtils;
 import edu.internet2.middleware.grouper.exception.GrouperSessionException;
+import edu.internet2.middleware.grouper.internal.dao.QueryOptions;
 import edu.internet2.middleware.grouper.misc.GrouperDAOFactory;
 import edu.internet2.middleware.grouper.misc.GrouperSessionHandler;
 import edu.internet2.middleware.grouper.misc.GrouperShutdown;
@@ -326,16 +329,38 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
     }
 
     if (GrouperUtil.length(grouperJexlScriptAnalysis.getRecentMemberOfGroupNames()) > 0) {
+
+      // history is kept only for a recentMemberOf group the user can READ.  starting it can run a full
+      // membership history sync of the group, in this request, so a group the user cannot read is
+      // left alone: the checks below treat it as missing or refuse it, and its counts would not use
+      // its history anyway
+      final Set<String> recentMemberOfGroupNames = grouperJexlScriptAnalysis.getRecentMemberOfGroupNames();
+      @SuppressWarnings("unchecked")
+      Set<String> readableGroupNames = (Set<String>) GrouperSession.internal_callbackRootGrouperSession(new GrouperSessionHandler() {
+
+        @Override
+        public Object callback(GrouperSession grouperSession) throws GrouperSessionException {
+          Set<String> readable = new HashSet<String>();
+          for (String groupName : recentMemberOfGroupNames) {
+            // found the way groupNotFoundMessage finds it: not from the finder's caches, which on
+            // another node can still hold a group under a name it no longer has, and by its current
+            // name only, since the finder also matches an old name
+            Group group = GroupFinder.findByName(grouperSession, groupName, false,
+                new QueryOptions().secondLevelCache(false));
+            if (group != null && Strings.CS.equals(group.getName(), groupName) && loggedInSubject != null
+                && group.canHavePrivilege(loggedInSubject, AccessPrivilege.READ.getName(), false)) {
+              readable.add(groupName);
+            }
+          }
+          return readable;
+        }
+      });
+
       Set<MultiKey> groupNamesAndFieldNames = new HashSet<>();
-      for (String groupName : grouperJexlScriptAnalysis.getRecentMemberOfGroupNames()) {
+      for (String groupName : readableGroupNames) {
         groupNamesAndFieldNames.add(new MultiKey(groupName, "members"));
       }
-      
-      // this runs before the privilege checks below, so it also starts keeping history for a
-      // recentMemberOf group the user cannot read.  that should be fixed but accepted for now: the history is only used
-      // inside the cache tables and never shown, and the nightly full sync deletes a dependency
-      // no saved script needs once it is two hours old, after which SqlCacheHistoryFullSyncDaemon
-      // deletes the history rows.  checking privileges here as well was judged not worth it
+
       Collection<SqlCacheGroup> sqlCacheGroups = SqlCacheGroupDao.retrieveByGroupNamesFieldNames(groupNamesAndFieldNames).values();
       
       SqlCacheDependencyType sqlCacheDependencyTypeMshipHistoryAbac = SqlCacheDependencyTypeDao.retrieveByDependencyCategoryAndName("mshipHistory", "mshipHistory_abac");
@@ -356,6 +381,11 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
     // bound as empty, so that check cannot list its members or show that it exists
     String wholeScriptWhereClause = null;
     List<Object> wholeScriptBindVars = null;
+
+    // the user's access to each group the script uses, "read", "view" or "none", looked up once per
+    // analysis: parts nest, so a group is in many of them.  only for this call, so a change to the
+    // group or its privileges is seen by the next analysis
+    Map<String, String> groupAccessByName = new HashMap<String, String>();
 
     int partIndex = -1;
     for (GrouperJexlScriptPart grouperJexlScriptPart : grouperJexlScriptAnalysis.getGrouperJexlScriptParts()) {
@@ -393,23 +423,31 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
             // checks take a little longer than a group the cache does not have, so timing many
             // analyses could still hint at it.  that is accepted: it is far weaker than the
             // message this replaces
-            String access = (String) GrouperSession.internal_callbackRootGrouperSession(new GrouperSessionHandler() {
+            String access = groupAccessByName.get(groupName);
+            if (access == null) {
+              access = (String) GrouperSession.internal_callbackRootGrouperSession(new GrouperSessionHandler() {
 
-              @Override
-              public Object callback(GrouperSession grouperSession) throws GrouperSessionException {
-                Group group = GroupFinder.findByName(grouperSession, groupName, false);
-                if (group == null) {
+                @Override
+                public Object callback(GrouperSession grouperSession) throws GrouperSessionException {
+                  // not from the finder's caches, and by its current name only, as groupNotFoundMessage
+                  // does: a cached or old name could resolve to a readable group while the sql cache
+                  // row below, found by name, is another group's
+                  Group group = GroupFinder.findByName(grouperSession, groupName, false,
+                      new QueryOptions().secondLevelCache(false));
+                  if (group == null || !Strings.CS.equals(group.getName(), groupName)) {
+                    return "none";
+                  }
+                  if (group.canHavePrivilege(loggedInSubject, AccessPrivilege.READ.getName(), false)) {
+                    return "read";
+                  }
+                  if (group.canHavePrivilege(loggedInSubject, AccessPrivilege.VIEW.getName(), false)) {
+                    return "view";
+                  }
                   return "none";
                 }
-                if (group.canHavePrivilege(loggedInSubject, AccessPrivilege.READ.getName(), false)) {
-                  return "read";
-                }
-                if (group.canHavePrivilege(loggedInSubject, AccessPrivilege.VIEW.getName(), false)) {
-                  return "view";
-                }
-                return "none";
-              }
-            });
+              });
+              groupAccessByName.put(groupName, access);
+            }
             if (Strings.CS.equals(access, "view")) {
               String errorMessage = GrouperTextContainer.textOrNull(
                   "grouperLoaderEditJexlScriptAnalysisUserNotAllowedToReadGroup");
@@ -466,6 +504,10 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
           
         } else if (StringUtils.equals(argumentString, "row")) {
           String rowAlias = (String)argument.getKey(1);
+          // security: the row's privacy realm must allow this user to read it (update to save), same rule as a data field
+          if (!GrouperDataPrivacyRealmAccess.checkRowForJexlAnalysis(grouperDataEngine, rowAlias, loggedInSubject, readOnly, grouperJexlScriptAnalysis)) {
+            return grouperJexlScriptAnalysis;
+          }
           GrouperDataRowWrapper grouperDataRowWrapper = grouperDataEngine.getGrouperDataProviderIndex().getRowWrapperByLowerAlias().get(rowAlias.toLowerCase());
           GrouperDataRow grouperDataRow = grouperDataRowWrapper.getGrouperDataRow();
           gcDbAccess.addBindVar(grouperDataRow.getInternalId());
@@ -531,6 +573,10 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
         } else if (StringUtils.equals(argumentString, "attributeCompareLeft") || StringUtils.equals(argumentString, "attributeCompareRight")) {
 
           String fieldAlias = (String)argument.getKey(1);
+          // security: fields compared here must pass the same privacy realm check as any other data field
+          if (!GrouperDataPrivacyRealmAccess.checkFieldForJexlAnalysis(grouperDataEngine, fieldAlias, loggedInSubject, readOnly, grouperJexlScriptAnalysis)) {
+            return grouperJexlScriptAnalysis;
+          }
           Long mathOffset = (Long)argument.getKey(2);
 
           GrouperDataFieldWrapper grouperDataFieldWrapper = grouperDataEngine.getGrouperDataProviderIndex().getFieldWrapperByLowerAlias().get(fieldAlias.toLowerCase());
@@ -543,6 +589,25 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
         }
         argumentIndex++;
       }
+
+      // a data field which is not in the data row is a mistake in the script.  the first part is the
+      // whole script, so the user passed the privacy realm checks above for every row and field named
+      // here.  the visualization still draws a script which was saved before this check
+      if (partIndex == 0 && !buildVisualization && GrouperUtil.length(grouperJexlScriptAnalysis.getDataFieldsNotInRow()) > 0) {
+        StringBuilder errorMessage = new StringBuilder();
+        for (MultiKey rowAliasFieldAlias : grouperJexlScriptAnalysis.getDataFieldsNotInRow()) {
+          if (errorMessage.length() > 0) {
+            errorMessage.append("<br />");
+          }
+          String fieldNotInRow = GrouperTextContainer.textOrNull("grouperLoaderEditJexlScriptAnalysisFieldNotInRow");
+          fieldNotInRow = Strings.CS.replace(fieldNotInRow, "##row##", GrouperUtil.xmlEscape((String)rowAliasFieldAlias.getKey(0)));
+          fieldNotInRow = Strings.CS.replace(fieldNotInRow, "##field##", GrouperUtil.xmlEscape((String)rowAliasFieldAlias.getKey(1)));
+          errorMessage.append(fieldNotInRow);
+        }
+        grouperJexlScriptAnalysis.setErrorMessage(errorMessage.toString());
+        return grouperJexlScriptAnalysis;
+      }
+
       MultiKey sourceInClause = GrouperAbac.subjectSourceInClause(effectiveSourceIds);
       String sourceInSql = (String)sourceInClause.getKey(0);
       List<String> sourceBindVars = (List<String>)sourceInClause.getKey(1);
@@ -559,7 +624,7 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
         wholeScriptBindVars = new ArrayList<Object>(GrouperUtil.nonNull(gcDbAccess.getBindVars()));
       }
 
-      String sql = "select count(1) from grouper_members gm where " + sourceInSql + " and gm.subject_resolution_deleted = 'F' and gm.subject_resolution_resolvable = 'T' and ( " + whereClause + " )";
+      String sql = "select count(1) from grouper_members gm where " + scriptMemberCondition(sourceInSql, whereClause);
 
   //    System.out.println(script);
   //    System.out.println(sql);
@@ -1404,58 +1469,52 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
         throw new RuntimeException("Not expecting method: " + astIdentifierAccess.getName());
       }
 
-      // GRP-6828: ordering comparisons on string fields are not supported; use hasAttributeBetween() instead
-      GrouperDataFieldConfig grouperDataFieldConfigCheck = grouperJexlScriptAnalysis.getGrouperDataEngine().getFieldConfigByAlias().get(attributeAlias.toLowerCase());
-      if (grouperDataFieldConfigCheck != null && grouperDataFieldConfigCheck.getFieldDataType() == GrouperDataFieldType.string) {
-        throw new RuntimeException("Ordering comparisons (<, <=, >, >=) are not supported on string fields. "
-            + "Use hasAttributeBetween() for string range queries. Field: '" + attributeAlias + "'");
+      JexlNode valueNode = astArguments.jjtGetChild(1);
+      Object value = null;
+      String display = null;
+      boolean quoteDisplay = true;
+      if (valueNode instanceof ASTStringLiteral) {
+        value = ((ASTStringLiteral)valueNode).getLiteral();
+      } else if (valueNode instanceof ASTNumberLiteral) {
+        value = ((ASTNumberLiteral)valueNode).getLiteral();
+        quoteDisplay = false;
+      } else if (valueNode instanceof ASTUnaryMinusNode) {
+        value = negate((ASTNumberLiteral)valueNode.jjtGetChild(0));
+        quoteDisplay = false;
+      } else if (isTimeFromNowNode(valueNode)) {
+        value = resolveTimeFromNowNode(valueNode);
+        display = describeTimeFromNowNode(valueNode);
+      } else if (isGlobalAttributeValueNode(valueNode)) {
+        value = resolveGlobalAttributeValueNode(grouperJexlScriptAnalysis, valueNode);
+      } else {
+        throw new RuntimeException("Not expecting argument of type! " + valueNode.getClass().getName());
+      }
+      if (display == null) {
+        display = GrouperUtil.stringValue(value);
       }
 
-      grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_field_assign gdfa where gdfa.data_field_internal_id = ? "
-          + "and gdfa.member_internal_id = gm.internal_id and gdfa.$$ATTRIBUTE_COL_" + (grouperJexlScriptPart.getArguments().size()+1) + "$$ " + operator + " ?) ");
-      grouperJexlScriptPart.getArguments().add(new MultiKey("attribute", attributeAlias));
+      boolean stringOrdering = isStringField(grouperJexlScriptAnalysis, attributeAlias);
+      if (stringOrdering) {
+        // GRP-7659: a string field is ordered by its text in grouper_dictionary
+        grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_field_assign gdfa where gdfa.data_field_internal_id = ? "
+            + "and gdfa.member_internal_id = gm.internal_id and " + dictionaryTextCompareSql("gdfa", operator) + ") ");
+        grouperJexlScriptPart.getArguments().add(new MultiKey("attribute", attributeAlias));
+        grouperJexlScriptPart.getArguments().add(new MultiKey("bindVar", GrouperUtil.stringValue(value)));
+      } else {
+        grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_field_assign gdfa where gdfa.data_field_internal_id = ? "
+            + "and gdfa.member_internal_id = gm.internal_id and gdfa.$$ATTRIBUTE_COL_" + (grouperJexlScriptPart.getArguments().size()+1) + "$$ " + operator + " ?) ");
+        grouperJexlScriptPart.getArguments().add(new MultiKey("attribute", attributeAlias));
+        grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", value, display));
+      }
       // a comparison operator looks identical to an equals check in the SQL arguments; flag it
       // so the terse visualization renderer falls back to the verbose description instead
       grouperJexlScriptPart.setTerseUnsupportedOperator(true);
-      if (astArguments.jjtGetChild(1) instanceof ASTStringLiteral) {
-        String value = ((ASTStringLiteral)astArguments.jjtGetChild(1)).getLiteral();
-        grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", value));
 
-        grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisHasAttributeValue1"))
-          .append(" '").append(GrouperUtil.xmlEscape(attributeAlias)).append("' ").append(GrouperTextContainer.textOrNull(label)).append(" '")
-          .append(GrouperUtil.xmlEscape(value)).append("'");
-
-      } else if (astArguments.jjtGetChild(1) instanceof ASTNumberLiteral) {
-        Number value = ((ASTNumberLiteral)astArguments.jjtGetChild(1)).getLiteral();
-        grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", value));
-
-        grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisHasAttributeValue1"))
-          .append(" '").append(attributeAlias).append("' ").append(GrouperTextContainer.textOrNull(label)).append(" ")
-          .append(value);
-
-      } else if (astArguments.jjtGetChild(1) instanceof ASTUnaryMinusNode) {
-        Number value = negate((ASTNumberLiteral)astArguments.jjtGetChild(1).jjtGetChild(0));
-        grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", value));
-
-        grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisHasAttributeValue1"))
-          .append(" '").append(attributeAlias).append("' ").append(GrouperTextContainer.textOrNull(label)).append(" ")
-          .append(value);
-
-      } else if (isGlobalAttributeValueNode(astArguments.jjtGetChild(1)) || isTimeFromNowNode(astArguments.jjtGetChild(1))) {
-        Object value = isTimeFromNowNode(astArguments.jjtGetChild(1))
-            ? resolveTimeFromNowNode(astArguments.jjtGetChild(1))
-            : resolveGlobalAttributeValueNode(grouperJexlScriptAnalysis, astArguments.jjtGetChild(1));
-        String display = isTimeFromNowNode(astArguments.jjtGetChild(1))
-            ? describeTimeFromNowNode(astArguments.jjtGetChild(1))
-            : GrouperUtil.stringValue(value);
-        grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", value, display));
-
-        grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisHasAttributeValue1"))
-          .append(" '").append(GrouperUtil.xmlEscape(attributeAlias)).append("' ").append(GrouperTextContainer.textOrNull(label)).append(" '")
-          .append(GrouperUtil.xmlEscape(display)).append("'");
-
-      } else {
-        throw new RuntimeException("Not expecting argument of type! " + astArguments.jjtGetChild(1).getClass().getName());
+      grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisHasAttributeValue1"))
+        .append(" '").append(GrouperUtil.xmlEscape(attributeAlias)).append("' ").append(GrouperTextContainer.textOrNull(label)).append(" ")
+        .append(quoteDisplay ? "'" + GrouperUtil.xmlEscape(display) + "'" : GrouperUtil.xmlEscape(display));
+      if (stringOrdering) {
+        grouperJexlScriptPart.getDisplayDescription().append(" ").append(GrouperTextContainer.textOrNull("jexlAnalysisComparedAsText"));
       }
 
 
@@ -1771,12 +1830,151 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
       if (outerHasRowLeaf == null) {
         outerHasRowLeaf = grouperJexlScriptPart;
       }
+      int firstRowArgumentIndex = grouperJexlScriptPart.getArguments().size();
       analyzeJexlRowToSqlHelper(grouperJexlScriptAnalysis, grouperJexlScriptPart, rowJexlScriptPart, scriptLiteral.getLiteral(), clonePart, outerHasRowLeaf);
+
+      noteDataFieldsNotInRow(grouperJexlScriptAnalysis, rowAlias, astReference, scriptLiteral.getLiteral(),
+          grouperJexlScriptPart.getArguments().subList(firstRowArgumentIndex, grouperJexlScriptPart.getArguments().size()));
 
       grouperJexlScriptPart.getWhereClause().append(" ) ) ");
     } else {
       throw new RuntimeException("Not expecting method name: '" + astIdentifierAccess.getName() + "'");
     }
+  }
+
+  /**
+   * note in the analysis the data fields used inside an entity.hasRow which are not in that data row.
+   * nobody ever has a value for one of those in the row, so "field == null" would select everybody
+   * who has the row
+   * @param grouperJexlScriptAnalysis where these are noted
+   * @param rowAlias alias of the data row
+   * @param hasRowNode the entity.hasRow(...) in the script
+   * @param rowScript the script inside the hasRow
+   * @param rowArguments the arguments the script inside the hasRow added
+   */
+  private static void noteDataFieldsNotInRow(GrouperJexlScriptAnalysis grouperJexlScriptAnalysis, String rowAlias,
+      JexlNode hasRowNode, String rowScript, List<MultiKey> rowArguments) {
+
+    GrouperDataEngine grouperDataEngine = grouperJexlScriptAnalysis.getGrouperDataEngine();
+    if (grouperDataEngine == null) {
+      return;
+    }
+    GrouperDataRowConfig grouperDataRowConfig = grouperDataEngine.getRowConfigByAlias().get(rowAlias.toLowerCase());
+    if (grouperDataRowConfig == null) {
+      // a row which does not exist is handled where the arguments are bound
+      return;
+    }
+
+    JexlNode rowScriptNode = null;
+
+    for (MultiKey argument : rowArguments) {
+      String argumentType = (String)argument.getKey(0);
+      if (!StringUtils.equals(argumentType, "attribute") && !StringUtils.equals(argumentType, "attributeCompareLeft")
+          && !StringUtils.equals(argumentType, "attributeCompareRight")) {
+        continue;
+      }
+      String fieldAlias = (String)argument.getKey(1);
+      GrouperDataFieldConfig grouperDataFieldConfig = grouperDataEngine.getFieldConfigByAlias().get(fieldAlias.toLowerCase());
+      // so is a field which does not exist
+      if (grouperDataFieldConfig == null || grouperDataRowConfig.getDataFieldConfigIds().contains(grouperDataFieldConfig.getConfigId())) {
+        continue;
+      }
+
+      MultiKey rowAliasFieldAlias = new MultiKey(rowAlias, fieldAlias);
+      grouperJexlScriptAnalysis.getDataFieldsNotInRow().add(rowAliasFieldAlias);
+
+      if (rowScriptNode == null) {
+        JexlExpression rowExpression = (JexlExpression)new Engine().createExpression(rowScript.trim());
+        rowScriptNode = (ASTJexlScript)GrouperUtil.fieldValue(rowExpression, "script");
+      }
+      if (hasNotAncestor(hasRowNode) || isNullOrNegated(rowScriptNode, fieldAlias)) {
+        grouperJexlScriptAnalysis.getDataFieldsNotInRowNullOrNegated().add(rowAliasFieldAlias);
+      }
+    }
+  }
+
+  /**
+   * if a node is inside a not.  two nots count too, which is on the safe side
+   * @param jexlNode node
+   * @return true if inside a not
+   */
+  private static boolean hasNotAncestor(JexlNode jexlNode) {
+    JexlNode ancestor = jexlNode.jjtGetParent();
+    while (ancestor != null) {
+      if (ancestor instanceof ASTNotNode) {
+        return true;
+      }
+      ancestor = ancestor.jjtGetParent();
+    }
+    return false;
+  }
+
+  /**
+   * if a data field in the script inside a hasRow is compared to null, or is negated with !, != or !~
+   * @param jexlNode node to look in
+   * @param fieldAlias alias of the data field, as it is in the script
+   * @return true if it is anywhere in or under the node
+   */
+  private static boolean isNullOrNegated(JexlNode jexlNode, String fieldAlias) {
+
+    if (jexlNode instanceof ASTIdentifier && StringUtils.equals(fieldAlias, ((ASTIdentifier)jexlNode).getName())) {
+      if (hasNotAncestor(jexlNode)) {
+        return true;
+      }
+      JexlNode parent = jexlNode.jjtGetParent();
+      if (parent != null && parent.jjtGetNumChildren() == 2 && parent.jjtGetChild(0) == jexlNode) {
+        // field == null
+        if (parent instanceof ASTEQNode && parent.jjtGetChild(1) instanceof ASTNullLiteral) {
+          return true;
+        }
+        // field != null, field != 'value', field !~ ['value'].  not attributeCompare(field != otherField),
+        // which needs both fields to have a value
+        if ((parent instanceof ASTNENode || parent instanceof ASTNRNode) && !(parent.jjtGetParent() instanceof ASTArguments)) {
+          return true;
+        }
+      }
+    }
+
+    for (int i = 0; i < jexlNode.jjtGetNumChildren(); i++) {
+      if (isNullOrNegated(jexlNode.jjtGetChild(i), fieldAlias)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * for the sync of one group: if the script compares to null, or negates, a data field which is not
+   * in the data row, it can select too many people, so do not change the members of the group.  this
+   * is counted and logged as an error and not thrown, so that the other groups are still synced
+   * @param debugMap the error is added here
+   * @param grouperJexlScriptAnalysis the analyzed script
+   * @param groupDescription name of the group, or its id if it is not found
+   * @return true if the members of the group should not be changed
+   */
+  static boolean errorIfDataFieldNotInRow(Map<String, Object> debugMap, GrouperJexlScriptAnalysis grouperJexlScriptAnalysis,
+      String groupDescription) {
+
+    if (GrouperUtil.length(grouperJexlScriptAnalysis.getDataFieldsNotInRowNullOrNegated()) == 0) {
+      return false;
+    }
+
+    StringBuilder errorMessage = new StringBuilder("Members not changed for scripted group '").append(groupDescription).append("'");
+    for (MultiKey rowAliasFieldAlias : grouperJexlScriptAnalysis.getDataFieldsNotInRowNullOrNegated()) {
+      errorMessage.append(", data field '").append(rowAliasFieldAlias.getKey(1)).append("' is not in data row '")
+        .append(rowAliasFieldAlias.getKey(0)).append("' and is compared to null or negated");
+    }
+
+    // groups are synced in threads which share the map
+    synchronized (debugMap) {
+      GrouperUtil.mapAddValue(debugMap, "errors", 1);
+      int errorIndex = GrouperUtil.intValue(debugMap.get("errors"), 0);
+      if (errorIndex <= 20) {
+        debugMap.put("errorDataFieldNotInRow_" + errorIndex, errorMessage.toString());
+      }
+    }
+    LOG.error(errorMessage.toString());
+    return true;
   }
 
   private static void analyzeJexlMemberOf(GrouperJexlScriptPart grouperJexlScriptPart,
@@ -1792,9 +1990,12 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
    * True when the given source id names a subject source that SourceManager knows about.
    * Used at analysis time to surface a "unknown subject source" warning next to the count
    * for a script referencing a mistyped or removed source id, matching how the memberOf
-   * handler flags a missing group.
+   * handler flags a missing group.  Also used by MCP analyzeJexlScript to refuse an unknown
+   * sourceId before looking up the person to check.
+   * @param sourceId the source id
+   * @return true if the source exists
    */
-  private static boolean subjectSourceExists(String sourceId) {
+  public static boolean subjectSourceExists(String sourceId) {
     if (StringUtils.isBlank(sourceId)) {
       return false;
     }
@@ -2286,7 +2487,6 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
       boolean leftIsInteger = (leftFieldType == GrouperDataFieldType.integer || leftFieldType == GrouperDataFieldType.timestamp || leftFieldType == GrouperDataFieldType.bool);
       boolean rightIsInteger = (rightFieldType == GrouperDataFieldType.integer || rightFieldType == GrouperDataFieldType.timestamp || rightFieldType == GrouperDataFieldType.bool);
       boolean leftIsString = (leftFieldType == GrouperDataFieldType.string);
-      boolean rightIsString = (rightFieldType == GrouperDataFieldType.string);
 
       if (leftIsInteger != rightIsInteger) {
         throw new RuntimeException("attributeCompare fields must be compatible types. Left: " + leftFieldAlias + " (" + leftFieldType
@@ -2324,48 +2524,40 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
         label = ">=";
       }
 
-      // build SQL
-      // bind var order must match execution order: left_field_id, [left_offset], right_field_id, [right_offset]
       boolean isOrderingComparison = (comparisonNode instanceof ASTLTNode || comparisonNode instanceof ASTLENode
           || comparisonNode instanceof ASTGTNode || comparisonNode instanceof ASTGENode);
 
-      // GRP-6828: ordering comparisons on string fields are not supported; use hasAttributeBetween() instead
-      if (leftIsString && isOrderingComparison) {
-        throw new RuntimeException("Ordering comparisons (<, <=, >, >=) are not supported on string fields in attributeCompare. "
-            + "Use hasAttributeBetween() for string range queries. Fields: '" + leftFieldAlias + "', '" + rightFieldAlias + "'");
+      boolean stringOrdering = leftIsString && isOrderingComparison;
+
+      // a + 5 < b + 2 is the same as a + 3 < b, so there is at most one offset, and it is on the left.
+      // an offset is bound right after the field it goes with, so it must be right after it in the SQL too
+      Long mathOffset = null;
+      if (leftMathOffset != null || rightMathOffset != null) {
+        mathOffset = (leftMathOffset == null ? 0L : leftMathOffset) - (rightMathOffset == null ? 0L : rightMathOffset);
       }
 
-      String leftCol = leftIsString ? "value_dictionary_internal_id" : "value_integer";
-      String rightCol = rightIsString ? "value_dictionary_internal_id" : "value_integer";
-
-      String leftExpr = "gdrfa_cc1." + leftCol;
-      if (leftMathOffset != null) {
-        leftExpr = "(" + leftExpr + " + ?)";
+      // either field can have more than one value in the row, so compare every left value with every right value
+      if (comparisonNode instanceof ASTNENode) {
+        // both fields have a value, and no value is in both.  field != 'value' also means no value is equal
+        grouperJexlScriptPart.getWhereClause().append("(").append(attributeCompareExistsSql(leftIsString, false, null, null))
+          .append(" and not ").append(attributeCompareExistsSql(leftIsString, false, "=", mathOffset)).append(") ");
+        grouperJexlScriptPart.getArguments().add(new MultiKey("attributeCompareLeft", leftFieldAlias, null));
+        grouperJexlScriptPart.getArguments().add(new MultiKey("attributeCompareRight", rightFieldAlias, null));
+      } else {
+        // at least one pair of values matches
+        grouperJexlScriptPart.getWhereClause().append(attributeCompareExistsSql(leftIsString, stringOrdering, operator, mathOffset)).append(" ");
       }
-      String rightExpr = "gdrfa_cc2." + rightCol;
-      if (rightMathOffset != null) {
-        rightExpr = "(" + rightExpr + " + ?)";
-      }
-
-      // SQL: left_field_id bind, then left_offset bind (if any), then comparison with right subquery
-      // right_field_id bind, then right_offset bind (if any)
-      grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_row_field_assign gdrfa_cc1 "
-          + "where gdrfa_cc1.data_row_assign_internal_id = gdra.internal_id "
-          + "and gdrfa_cc1.data_field_internal_id = ? "
-          + "and " + leftExpr + " " + operator + " "
-          + "(select gdrfa_cc2." + rightCol + (rightMathOffset != null ? " + ?" : "")
-          + " from grouper_data_row_field_assign gdrfa_cc2 "
-          + "where gdrfa_cc2.data_row_assign_internal_id = gdra.internal_id "
-          + "and gdrfa_cc2.data_field_internal_id = ?)) ");
-
-      grouperJexlScriptPart.getArguments().add(new MultiKey("attributeCompareLeft", leftFieldAlias, leftMathOffset));
-      grouperJexlScriptPart.getArguments().add(new MultiKey("attributeCompareRight", rightFieldAlias, rightMathOffset));
+      grouperJexlScriptPart.getArguments().add(new MultiKey("attributeCompareLeft", leftFieldAlias, mathOffset));
+      grouperJexlScriptPart.getArguments().add(new MultiKey("attributeCompareRight", rightFieldAlias, null));
 
       // build display description
       String leftDisplay = leftFieldAlias + (leftMathOffset != null ? (leftMathOffset >= 0 ? " + " + leftMathOffset : " - " + (-leftMathOffset)) : "");
       String rightDisplay = rightFieldAlias + (rightMathOffset != null ? (rightMathOffset >= 0 ? " + " + rightMathOffset : " - " + (-rightMathOffset)) : "");
       grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisAttributeCompare"))
         .append(" ").append(GrouperUtil.xmlEscape(leftDisplay)).append(" ").append(label).append(" ").append(GrouperUtil.xmlEscape(rightDisplay));
+      if (stringOrdering) {
+        grouperJexlScriptPart.getDisplayDescription().append(" ").append(GrouperTextContainer.textOrNull("jexlAnalysisComparedAsText"));
+      }
 
     } else if ((jexlNode instanceof ASTEQNode) && 2==jexlNode.jjtGetNumChildren() && jexlNode.jjtGetChild(1) instanceof ASTNullLiteral) {
       if (!(jexlNode.jjtGetChild(0) instanceof ASTIdentifier)) {
@@ -2374,12 +2566,18 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
       }
       
       ASTIdentifier leftPart = (ASTIdentifier)jexlNode.jjtGetChild(0);
-      
-      grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_row_field_assign gdrfa where data_row_assign_internal_id = gdra.internal_id "
-          + "and gdrfa.data_field_internal_id = ? and gdrfa.$$ATTRIBUTE_COL_" + (grouperJexlScriptPart.getArguments().size()+1) + "$$ is null) ");
+
+      // "field == null" means the row has NO value for the field. The data provider never stores
+      // a null: a null source value is simply not assigned (no grouper_data_row_field_assign entry).
+      // So this must be "not exists a non-null value" (the inverse of "field != null", which is
+      // "exists ... is not null"), not "exists ... is null", which can never match.
+      // Keep the $$ATTRIBUTE_COL$$ placeholder so the column is resolved per data type
+      // (value_integer for int/bool/timestamp, value_dictionary_internal_id for string).
+      grouperJexlScriptPart.getWhereClause().append("not exists (select 1 from grouper_data_row_field_assign gdrfa where data_row_assign_internal_id = gdra.internal_id "
+          + "and gdrfa.data_field_internal_id = ? and gdrfa.$$ATTRIBUTE_COL_" + (grouperJexlScriptPart.getArguments().size()+1) + "$$ is not null) ");
       grouperJexlScriptPart.getArguments().add(new MultiKey("attribute", leftPart.getName()));
       grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", Void.TYPE));
-      
+
       grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisHasRowAttributeValue1"))
         .append(" '").append(GrouperUtil.xmlEscape(leftPart.getName())).append("' ").append(GrouperTextContainer.textOrNull("jexlAnalysisHasRowAttributeValue2"))
         .append(" null");
@@ -2449,21 +2647,26 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
       }
       boolean isOrderingOperator = (jexlNode instanceof ASTLTNode || jexlNode instanceof ASTLENode
           || jexlNode instanceof ASTGTNode || jexlNode instanceof ASTGENode);
-      if (isOrderingOperator) {
-        GrouperDataFieldConfig grouperDataFieldConfigCheck = grouperJexlScriptAnalysis.getGrouperDataEngine().getFieldConfigByAlias().get(leftPart.getName().toLowerCase());
-        if (grouperDataFieldConfigCheck != null && grouperDataFieldConfigCheck.getFieldDataType() == GrouperDataFieldType.string) {
-          throw new RuntimeException("Ordering comparisons (<, <=, >, >=) are not supported on string fields in hasRow. "
-              + "Use hasAttributeBetween() for string range queries. Field: '" + leftPart.getName() + "'");
-        }
+      boolean stringOrdering = isOrderingOperator && isStringField(grouperJexlScriptAnalysis, leftPart.getName());
+      if (stringOrdering) {
+        // GRP-7659: a string field is ordered by its text in grouper_dictionary (e.g. term codes like 202630)
+        grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_row_field_assign gdrfa where data_row_assign_internal_id = gdra.internal_id "
+            + "and gdrfa.data_field_internal_id = ? and " + dictionaryTextCompareSql("gdrfa", operator) + ") ");
+        grouperJexlScriptPart.getArguments().add(new MultiKey("attribute", leftPart.getName()));
+        grouperJexlScriptPart.getArguments().add(new MultiKey("bindVar", rightPartValue));
+      } else {
+        grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_row_field_assign gdrfa where data_row_assign_internal_id = gdra.internal_id "
+            + "and gdrfa.data_field_internal_id = ? and gdrfa.$$ATTRIBUTE_COL_" + (grouperJexlScriptPart.getArguments().size()+1) + "$$ " + operator + " ?) ");
+        grouperJexlScriptPart.getArguments().add(new MultiKey("attribute", leftPart.getName()));
+        grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", rightPartValue, rightPartDisplay));
       }
-      grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_row_field_assign gdrfa where data_row_assign_internal_id = gdra.internal_id "
-          + "and gdrfa.data_field_internal_id = ? and gdrfa.$$ATTRIBUTE_COL_" + (grouperJexlScriptPart.getArguments().size()+1) + "$$ " + operator + " ?) ");
-      grouperJexlScriptPart.getArguments().add(new MultiKey("attribute", leftPart.getName()));
-      grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", rightPartValue, rightPartDisplay));
 
       grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisHasRowAttributeValue1"))
         .append(" '").append(GrouperUtil.xmlEscape(leftPart.getName())).append("' ").append(GrouperTextContainer.textOrNull(label)).append(" '")
         .append(GrouperUtil.xmlEscape(rightPartDisplay)).append("'");
+      if (stringOrdering) {
+        grouperJexlScriptPart.getDisplayDescription().append(" ").append(GrouperTextContainer.textOrNull("jexlAnalysisComparedAsText"));
+      }
 
     } else if (jexlNode instanceof ASTNENode && 2==jexlNode.jjtGetNumChildren()) {
       if (!(jexlNode.jjtGetChild(0) instanceof ASTIdentifier)) {
@@ -2520,22 +2723,8 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
         .append(" '").append(GrouperUtil.xmlEscape(leftPart.getName())).append("' ").append(GrouperTextContainer.textOrNull("jexlAnalysisHasRowWithoutAttributeValue2")).append(" '")
         .append(GrouperUtil.xmlEscape(rightPartDisplay)).append("'");
 
-    } else if ((jexlNode instanceof ASTEQNode) && 2==jexlNode.jjtGetNumChildren() && jexlNode.jjtGetChild(1) instanceof ASTNullLiteral) {
-      if (!(jexlNode.jjtGetChild(0) instanceof ASTIdentifier)) {
-        throw new RuntimeException("Not expecting node type: " + jexlNode.jjtGetChild(0).getClass().getName() 
-            + ", children: " + jexlNode.jjtGetChild(0).jjtGetNumChildren());
-      }
-      
-      ASTIdentifier leftPart = (ASTIdentifier)jexlNode.jjtGetChild(0);
-      
-      grouperJexlScriptPart.getWhereClause().append("exists (select 1 from grouper_data_row_field_assign gdrfa where data_row_assign_internal_id = gdra.internal_id "
-          + "and gdrfa.data_field_internal_id = ? and gdrfa.$$ATTRIBUTE_COL_" + (grouperJexlScriptPart.getArguments().size()+1) + "$$ is null) ");
-      grouperJexlScriptPart.getArguments().add(new MultiKey("attribute", leftPart.getName()));
-      grouperJexlScriptPart.getArguments().add(new MultiKey("attributeValue", Void.TYPE));
-      
-      grouperJexlScriptPart.getDisplayDescription().append(GrouperTextContainer.textOrNull("jexlAnalysisHasRowAttributeValue1"))
-        .append(" '").append(GrouperUtil.xmlEscape(leftPart.getName())).append("' ").append(GrouperTextContainer.textOrNull("jexlAnalysisHasRowAttributeValue2"))
-        .append(" null");
+    // note: "field == null" is handled by the ASTEQNode + ASTNullLiteral branch above (before the
+    // general comparison branch); a second copy here was unreachable and has been removed
 
     } else if ((jexlNode instanceof ASTERNode || jexlNode instanceof ASTNRNode) && 2==jexlNode.jjtGetNumChildren()) {
       // =~ is "in list" (ASTERNode); !~ is "not in list" (ASTNRNode). The two are identical
@@ -2745,6 +2934,61 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
   }
   
 
+
+  /**
+   * @param grouperJexlScriptAnalysis analysis with the loaded data engine
+   * @param fieldAlias data field alias
+   * @return true if the alias is a data field of type string
+   */
+  private static boolean isStringField(GrouperJexlScriptAnalysis grouperJexlScriptAnalysis, String fieldAlias) {
+    GrouperDataFieldConfig grouperDataFieldConfig = grouperJexlScriptAnalysis.getGrouperDataEngine().getFieldConfigByAlias().get(fieldAlias.toLowerCase());
+    return grouperDataFieldConfig != null && grouperDataFieldConfig.getFieldDataType() == GrouperDataFieldType.string;
+  }
+
+  /**
+   * SQL for attributeCompare(left operator right) in hasRow: the row has a left value and a right value
+   * which match.  a field can have more than one value in the row, so this is a join and not a subquery
+   * which returns one value.  bind vars in order: left field id, offset (if there is one), right field id
+   * @param isString if the fields are strings, false if they are integer, timestamp or boolean
+   * @param stringOrdering GRP-7659: if strings are ordered by their text in grouper_dictionary
+   * @param operator SQL operator, or null to only check that both fields have a value
+   * @param mathOffset number to add to the left value, or null for none
+   * @return the exists SQL
+   */
+  private static String attributeCompareExistsSql(boolean isString, boolean stringOrdering, String operator, Long mathOffset) {
+    String column = isString ? "value_dictionary_internal_id" : "value_integer";
+    StringBuilder sql = new StringBuilder("exists (select 1 from grouper_data_row_field_assign gdrfa_cc1, grouper_data_row_field_assign gdrfa_cc2");
+    if (stringOrdering) {
+      sql.append(", grouper_dictionary gd_cc1, grouper_dictionary gd_cc2");
+    }
+    sql.append(" where gdrfa_cc1.data_row_assign_internal_id = gdra.internal_id and gdrfa_cc2.data_row_assign_internal_id = gdra.internal_id");
+    if (stringOrdering) {
+      sql.append(" and gd_cc1.internal_id = gdrfa_cc1.value_dictionary_internal_id and gd_cc2.internal_id = gdrfa_cc2.value_dictionary_internal_id");
+    }
+    sql.append(" and gdrfa_cc1.data_field_internal_id = ?");
+    if (operator == null) {
+      sql.append(" and gdrfa_cc1.").append(column).append(" is not null and gdrfa_cc2.").append(column).append(" is not null");
+    } else if (stringOrdering) {
+      sql.append(" and gd_cc1.the_text ").append(operator).append(" gd_cc2.the_text");
+    } else {
+      sql.append(" and gdrfa_cc1.").append(column).append(mathOffset == null ? "" : " + ?")
+        .append(" ").append(operator).append(" gdrfa_cc2.").append(column);
+    }
+    sql.append(" and gdrfa_cc2.data_field_internal_id = ?)");
+    return sql.toString();
+  }
+
+  /**
+   * GRP-7659: a string data field value is stored as a grouper_dictionary id, so <, <=, >, >= compare
+   * the dictionary text instead.  The text is compared with the database collation, which is correct
+   * for fixed-width codes such as term codes (202630), but not numeric for values of different widths
+   * @param assignTableAlias alias of the grouper_data_field_assign or grouper_data_row_field_assign table
+   * @param operator <, <=, > or >=
+   * @return the sql condition, with one bind variable for the text to compare to
+   */
+  private static String dictionaryTextCompareSql(String assignTableAlias, String operator) {
+    return assignTableAlias + ".value_dictionary_internal_id in (select gd.internal_id from grouper_dictionary gd where gd.the_text " + operator + " ?)";
+  }
 
   /**
    * extract a string value from a JEXL literal node (string, number, or negative number)
@@ -3189,6 +3433,11 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
       addMembershipHistoryAbacDependencies(sqlCacheDependencyTypeMshipHistoryAbac, sqlCacheGroupsToCheck, allMshipHistoryAbacSqlCacheDependenciesMap);                
     }
     
+    // after the dependencies are synced, so the membership history of a recentMemberOf group is kept
+    if (errorIfDataFieldNotInRow(debugMap, analyzeJexlScript, theGroup == null ? attributeAssign.getOwnerGroupId() : theGroup.getName())) {
+      return;
+    }
+
     MultiKey sourceInClause = GrouperAbac.subjectSourceInClause(effectiveSourceIds);
     String sourceInSql = (String)sourceInClause.getKey(0);
     List<String> sourceBindVars = (List<String>)sourceInClause.getKey(1);
@@ -3200,15 +3449,15 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
       allBindVars.addAll(gcDbAccess.getBindVars());
     }
 
-    String sql = "select id from grouper_members gm where " + sourceInSql + " and gm.subject_resolution_deleted = 'F' and gm.subject_resolution_resolvable = 'T' and ( " + grouperJexlScriptSql.getWhereClause() + " )";
+    String sql = "select id from grouper_members gm where " + scriptMemberCondition(sourceInSql, grouperJexlScriptSql.getWhereClause());
 
  //        System.out.println(script);
  //        System.out.println(sql);
 
     Set<String> memberIds = new HashSet<String>(gcDbAccess.bindVars(allBindVars).sql(sql).selectList(String.class));
     
-    Set<String> previousMemberIds = new HashSet<String>(new GcDbAccess().sql("select member_id from grouper_memberships gm "
-        + "where owner_group_id = ? and field_id = ? and mship_type = 'immediate'")
+    Set<String> previousMemberIds = new HashSet<String>(new GcDbAccess().sql("select member_id from grouper_memberships gms "
+        + "where " + IMMEDIATE_MEMBER_CONDITION)
         .addBindVar(attributeAssign.getOwnerGroupId())
         .addBindVar(Group.getDefaultList().getId())
         .selectList(String.class));
@@ -3317,6 +3566,77 @@ public class GrouperLoaderJexlScriptFullSync extends OtherJobBase {
         debugMap.put("deleteExamples_count", index + 1);
       }
     }
+  }
+
+  /**
+   * the immediate memberships of a group's members list, as grouper_memberships gms, with the
+   * group id and then the members field id to bind.  the sync replaces these with who the script
+   * selects
+   */
+  static final String IMMEDIATE_MEMBER_CONDITION = "gms.owner_group_id = ? and gms.field_id = ? "
+      + "and gms.mship_type = 'immediate'";
+
+  /**
+   * what a grouper_members row, as gm, has to be to be selected by a script: from one of the
+   * script's subject sources, resolvable and not deleted, and matching the script.  the sync, the
+   * analysis counts and the membership change counts all use this, so they cannot disagree
+   * @param sourceInSql from GrouperAbac.subjectSourceInClause, its bind variables go first
+   * @param whereClause the script's where clause, its bind variables go after the source ones
+   * @return the condition
+   */
+  static String scriptMemberCondition(String sourceInSql, String whereClause) {
+    return sourceInSql + " and gm.subject_resolution_deleted = 'F' and gm.subject_resolution_resolvable = 'T' and ( "
+        + whereClause + " )";
+  }
+
+  /**
+   * how many members the next sync would add to and remove from a group if it had this script:
+   * the same comparison the sync makes, the script's members against the group's immediate
+   * members, as two counts.  the script reads cached memberships, so this is an estimate until
+   * the sync runs.  this uses every group's real members, as the sync does, with no privilege
+   * check: the caller checks who may see the group, and that the user can READ every group the
+   * script uses (GrouperAbacScriptedGroup.groupNotFoundMessage), first
+   * @param grouperDataEngine loaded data engine
+   * @param grouperJexlScriptAnalysis the script, analyzed
+   * @param effectiveSourceIds the subject sources the script would use
+   * @param group the group
+   * @return the number that would be added, then the number that would be removed
+   */
+  public static int[] membershipChangeCounts(GrouperDataEngine grouperDataEngine,
+      GrouperJexlScriptAnalysis grouperJexlScriptAnalysis, Set<String> effectiveSourceIds, Group group) {
+
+    GcDbAccess scriptBindVars = new GcDbAccess();
+    GrouperJexlScriptSql grouperJexlScriptSql = generateJexlSql(grouperDataEngine, scriptBindVars, grouperJexlScriptAnalysis);
+
+    MultiKey sourceInClause = GrouperAbac.subjectSourceInClause(effectiveSourceIds);
+    String sourceInSql = (String)sourceInClause.getKey(0);
+    List<String> sourceBindVars = (List<String>)sourceInClause.getKey(1);
+
+    String scriptCondition = scriptMemberCondition(sourceInSql, grouperJexlScriptSql.getWhereClause());
+
+    List<Object> scriptAndSourceBindVars = new ArrayList<Object>(sourceBindVars);
+    if (scriptBindVars.getBindVars() != null) {
+      scriptAndSourceBindVars.addAll(scriptBindVars.getBindVars());
+    }
+
+    // selected by the script, and not an immediate member now
+    List<Object> addBindVars = new ArrayList<Object>(scriptAndSourceBindVars);
+    addBindVars.add(group.getId());
+    addBindVars.add(Group.getDefaultList().getId());
+    int wouldAdd = new GcDbAccess().sql("select count(1) from grouper_members gm where " + scriptCondition
+        + " and not exists (select 1 from grouper_memberships gms where " + IMMEDIATE_MEMBER_CONDITION
+        + " and gms.member_id = gm.id)").bindVars(addBindVars).select(Integer.class);
+
+    // an immediate member now, and not selected by the script
+    List<Object> removeBindVars = new ArrayList<Object>();
+    removeBindVars.add(group.getId());
+    removeBindVars.add(Group.getDefaultList().getId());
+    removeBindVars.addAll(scriptAndSourceBindVars);
+    int wouldRemove = new GcDbAccess().sql("select count(1) from grouper_memberships gms where "
+        + IMMEDIATE_MEMBER_CONDITION + " and not exists (select 1 from grouper_members gm where "
+        + "gm.id = gms.member_id and " + scriptCondition + ")").bindVars(removeBindVars).select(Integer.class);
+
+    return new int[] {wouldAdd, wouldRemove};
   }
 
   public static GrouperJexlScriptSql generateJexlSql(GrouperDataEngine grouperDataEngine,

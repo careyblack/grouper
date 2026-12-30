@@ -14,6 +14,7 @@ import edu.internet2.middleware.grouper.grouperUi.beans.json.GuiPaging;
 import edu.internet2.middleware.grouper.privs.PrivilegeHelper;
 import edu.internet2.middleware.grouper.ui.GrouperUiFilter;
 import edu.internet2.middleware.grouper.ui.util.GrouperUiConfig;
+import edu.internet2.middleware.grouper.ui.util.ProgressBean;
 import edu.internet2.middleware.grouperClient.config.ConfigPropertiesCascadeBase;
 import edu.internet2.middleware.subject.Subject;
 
@@ -324,6 +325,40 @@ public class ConfigurationContainer {
   }
 
   /**
+   * progress of the DDL deep check, which runs in a thread so the screen does not time out
+   */
+  private ProgressBean progressBean = new ProgressBean();
+
+  /**
+   * progress of the DDL deep check, which runs in a thread so the screen does not time out
+   * @return the progress bean
+   */
+  public ProgressBean getProgressBean() {
+    return this.progressBean;
+  }
+
+  /**
+   * uniquely identifies this DDL deep check run, as opposed to runs in other tabs
+   */
+  private String uniqueId;
+
+  /**
+   * uniquely identifies this DDL deep check run, as opposed to runs in other tabs
+   * @return the unique id
+   */
+  public String getUniqueId() {
+    return this.uniqueId;
+  }
+
+  /**
+   * uniquely identifies this DDL deep check run, as opposed to runs in other tabs
+   * @param uniqueId1
+   */
+  public void setUniqueId(String uniqueId1) {
+    this.uniqueId = uniqueId1;
+  }
+
+  /**
    * upgrade tasks (with their computed status) shown on the Configure -&gt; Upgrade tasks screen, or null
    * until the user presses the load button - the work is not done on the GET, only when the button posts
    */
@@ -536,10 +571,18 @@ public class ConfigurationContainer {
   }
 
   /**
-   * filter to apply
+   * filter to apply, HTML-escaped for display.
+   * Only configure.jsp and history.jsp read this getter: they print it into a double-quoted
+   * HTML value attribute with plain EL (which does not escape), and the value comes straight
+   * from the request, so returning it raw was a reflected XSS.  Escape here (&amp; &lt; &gt;
+   * double and single quote) so every JSP variant across releases is covered without editing
+   * the JSPs.  The field itself stays raw; UiV2Configure matches and queries with its own local
+   * filter variable, never this getter.  The browser un-escapes the attribute, so the input box
+   * (and export, which reads the input box) still sees the raw filter.
+   * @return the HTML-escaped filter, or null
    */
   public String getFilter() {
-    return filter;
+    return edu.internet2.middleware.grouper.util.GrouperUtil.escapeHtml(this.filter, true);
   }
 
   /**

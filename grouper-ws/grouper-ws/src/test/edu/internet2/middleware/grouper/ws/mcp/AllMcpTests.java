@@ -39,6 +39,16 @@ public class AllMcpTests {
   public static Test suite() {
     TestSuite suite = new TestSuite("Test for edu.internet2.middleware.grouper.ws.mcp");
     //$JUnit-BEGIN$
+    suite.addTestSuite(GrouperMcpAlternateNameScopeTest.class);
+    suite.addTestSuite(GrouperMcpAssignAttributesScopeGateTest.class);
+    suite.addTestSuite(GrouperMcpConfigSearchSecretMaskTest.class);
+    suite.addTestSuite(GrouperMcpGetAuditEntriesSelfAuditTest.class);
+    suite.addTestSuite(GrouperMcpInstitutionalToolsOwnerScopeTest.class);
+    suite.addTestSuite(GrouperMcpLdapFilterExpressionTest.class);
+    suite.addTestSuite(GrouperMcpMembershipTraceTest.class);
+    suite.addTestSuite(GrouperMcpReplaceAllSubjectScopeTest.class);
+    suite.addTestSuite(GrouperMcpSubjectAttributesTest.class);
+    suite.addTestSuite(GrouperMcpSubjectSourceScopeTest.class);
     suite.addTestSuite(GrouperMcpToolNamesTest.class);
     suite.addTestSuite(GrouperMcpRecipeToolTest.class);
     suite.addTestSuite(GrouperMcpDocSearchTest.class);
@@ -55,6 +65,14 @@ public class AllMcpTests {
     suite.addTestSuite(GrouperMcpGroupDeleteTest.class);
     suite.addTestSuite(GrouperMcpGroupSaveTest.class);
     suite.addTestSuite(GrouperMcpAssignAttributesTest.class);
+    suite.addTestSuite(GrouperMcpFindAttributeDefsTest.class);
+    suite.addTestSuite(GrouperMcpAttributeDefSaveTest.class);
+    suite.addTestSuite(GrouperMcpAttributeDefNameSaveTest.class);
+    suite.addTestSuite(GrouperMcpAttributeDefDeleteTest.class);
+    suite.addTestSuite(GrouperMcpAttributeDefNameDeleteTest.class);
+    suite.addTestSuite(GrouperMcpAttributeDefPrivilegesTest.class);
+    suite.addTestSuite(GrouperMcpAttributeDefConfigToolsTest.class);
+    suite.addTestSuite(GrouperMcpAdminDaemonStatusTest.class);
     suite.addTestSuite(GrouperMcpAdminExternalSystemGetTest.class);
     suite.addTestSuite(GrouperMcpAdminSearchConfigsTest.class);
     suite.addTestSuite(GrouperMcpGetAuditEntriesTest.class);
@@ -66,6 +84,7 @@ public class AllMcpTests {
     suite.addTestSuite(GrouperMcpErrorUtilsTest.class);
     suite.addTestSuite(GrouperMcpProtectedFoldersTest.class);
     suite.addTestSuite(GrouperMcpLimitedAccessTest.class);
+    suite.addTestSuite(GrouperMcpEntityWhoamiTest.class);
     //$JUnit-END$
     return suite;
   }

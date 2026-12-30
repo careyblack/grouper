@@ -551,8 +551,12 @@ public class RuleEngine {
         RuleSubjectActAs actAs = ruleDefinition.getActAs();
         Subject actAsSubject = actAs.subject(false);
         if (actAsSubject == null) {
-          LOG.error("Cant find subject for rule: " + ruleDefinition);
-          actAsSubject = SubjectFinder.findRootSubject();
+          // SECURITY: do not fall back to GrouperSystem.  The rule was validated (and is only
+          // allowed to run) as its act-as subject; if that subject cannot be resolved now (deleted,
+          // or its source is down), running the rule as GrouperSystem would give its then / if EL
+          // full privileges.  Skip it; the rules daemon marks it invalid at its next run
+          LOG.error("Cant find act as subject for rule, not firing it: " + ruleDefinition);
+          continue;
         }
         //lets get the currect subject and put it in the bean...
         GrouperSession grouperSession = GrouperSession.staticGrouperSession(false);
@@ -727,65 +731,14 @@ public class RuleEngine {
   }
 
   /**
-   * multikey is sourceId and subjectId , default is 2.5 minutes
-   */
-  private static GrouperCache<MultiKey, Boolean> subjectHasAccessToApi = 
-    new GrouperCache<MultiKey, Boolean>(RuleEngine.class.getName() + ".hasAccessToElApi", 1000, false, 150, 150, false);
-  
-  /**
-   * clear this for testing
-   */
-  static void clearSubjectHasAccessToElApi() {
-    subjectHasAccessToApi.clear();
-  }
-  
-  /**
    * clear this for testing
    */
   public static void clearRuleEngineCache() {
     ruleEngineCache.clear();
   }
   
-  /**
-   * see if a subejct (e.g. act as subject) has access to the EL api
-   * @param subject
-   * @return true if has access, flase if not, use the cache
-   */
-  public static boolean hasAccessToElApi(final Subject subject) {
-
-    final String hasAccessToGroupName = GrouperConfig.retrieveConfig().propertyValueString("rules.accessToApiInEl.group");
-    
-    if (StringUtils.isBlank(hasAccessToGroupName)) {
-      return false;
-    }
-    
-    final MultiKey subjectKey = new MultiKey(subject.getSourceId(), subject.getId());
-    
-    Boolean result = subjectHasAccessToApi.get(subjectKey);
-    if (result == null) {
-      
-      //go to root
-      GrouperSession grouperSession = GrouperSession.staticGrouperSession().internal_getRootSession();
-      
-      result = (Boolean)GrouperSession.callbackGrouperSession(grouperSession, new GrouperSessionHandler() {
-        
-        public Object callback(GrouperSession grouperSession) throws GrouperSessionException {
-
-          Group hasAccessGroup = GroupFinder.findByName(grouperSession, hasAccessToGroupName, true);
-          
-          boolean result = hasAccessGroup.hasMember(subject);
-          
-          //add back to cache
-          subjectHasAccessToApi.put(subjectKey, result);
-          
-          return result;
-        }
-      });
-      
-    }
-
-    return result;
-  }
+  // GRP-7596: hasAccessToElApi and rules.accessToApiInEl.group were removed.  Rule if/then EL
+  // (sysadmin only) always gets every EL variable, see RuleElSysadminCheck.
   
   
 }

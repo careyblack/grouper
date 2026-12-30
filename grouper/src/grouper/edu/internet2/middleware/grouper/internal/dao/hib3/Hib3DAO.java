@@ -73,6 +73,9 @@ import edu.internet2.middleware.grouper.app.truefoundry.TrueFoundryUser;
 import edu.internet2.middleware.grouper.app.jamf.JamfAccount;
 import edu.internet2.middleware.grouper.app.jamf.JamfAccountGroup;
 import edu.internet2.middleware.grouper.app.jamf.JamfMembership;
+import edu.internet2.middleware.grouper.app.libreChat.LibreChatGroup;
+import edu.internet2.middleware.grouper.app.libreChat.LibreChatMembership;
+import edu.internet2.middleware.grouper.app.libreChat.LibreChatUser;
 import edu.internet2.middleware.grouper.app.smartsheet.SmartsheetGroup;
 import edu.internet2.middleware.grouper.app.smartsheet.SmartsheetMembership;
 import edu.internet2.middleware.grouper.app.smartsheet.SmartsheetUser;
@@ -83,6 +86,9 @@ import edu.internet2.middleware.grouper.app.duo.GrouperDuoGroup;
 import edu.internet2.middleware.grouper.app.duo.GrouperDuoMembership;
 import edu.internet2.middleware.grouper.app.duo.GrouperDuoUser;
 import edu.internet2.middleware.grouper.app.duo.role.GrouperDuoRoleUser;
+import edu.internet2.middleware.grouper.app.emma.EmmaGroup;
+import edu.internet2.middleware.grouper.app.emma.EmmaMembership;
+import edu.internet2.middleware.grouper.app.emma.EmmaUser;
 import edu.internet2.middleware.grouper.app.freshServiceAgent.FreshAgentGroup;
 import edu.internet2.middleware.grouper.app.freshServiceAgent.FreshAgentMembership;
 import edu.internet2.middleware.grouper.app.freshServiceAgent.FreshAgentUser;
@@ -229,7 +235,8 @@ public abstract class Hib3DAO {
       
       //unencrypt pass
       if (p.containsKey("hibernate.connection.password")) {
-        String newPass = Morph.decryptIfFile(p.getProperty("hibernate.connection.password"));
+        String newPass = Morph.decryptIfFile(p.getProperty("hibernate.connection.password"),
+            "grouper.hibernate.properties hibernate.connection.password");
         p.setProperty("hibernate.connection.password", newPass);
       }
       
@@ -336,6 +343,10 @@ public abstract class Hib3DAO {
         addClass(configuration, FreshAgentUser.class);
         addClass(configuration, FreshAgentMembership.class);
 
+        addClass(configuration, EmmaGroup.class);
+        addClass(configuration, EmmaUser.class);
+        addClass(configuration, EmmaMembership.class);
+
         addClass(configuration, DatadogGroup.class);
         addClass(configuration, DatadogUser.class);
         addClass(configuration, DatadogMembership.class);
@@ -350,6 +361,9 @@ public abstract class Hib3DAO {
         addClass(configuration, JamfAccountGroup.class);
         addClass(configuration, JamfAccount.class);
         addClass(configuration, JamfMembership.class);
+        addClass(configuration, LibreChatGroup.class);
+        addClass(configuration, LibreChatUser.class);
+        addClass(configuration, LibreChatMembership.class);
 
         addClass(configuration, SmartsheetGroup.class);
         addClass(configuration, SmartsheetUser.class);

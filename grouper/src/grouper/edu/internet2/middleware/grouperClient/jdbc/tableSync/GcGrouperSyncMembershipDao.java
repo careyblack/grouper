@@ -11,6 +11,7 @@ import java.util.Set;
 
 import edu.internet2.middleware.grouperClient.collections.MultiKey;
 import edu.internet2.middleware.grouperClient.jdbc.GcDbAccess;
+import edu.internet2.middleware.grouperClient.jdbc.GcEntityCallback;
 import edu.internet2.middleware.grouperClient.jdbc.GcPersist;
 import edu.internet2.middleware.grouperClient.jdbc.GcPersistableField;
 import edu.internet2.middleware.grouperClient.util.GrouperClientUtils;
@@ -34,9 +35,27 @@ public class GcGrouperSyncMembershipDao {
    * keep an internal cache of memberships by uuid
    */
   @GcPersistableField(persist = GcPersist.dontPersist)
-  private Map<String, GcGrouperSyncMembership> internalCacheSyncMembershipsById = new HashMap<String, GcGrouperSyncMembership>();
+  private Map<String, GcGrouperSyncMembership> internalCacheSyncMembershipsById = null;
 
   public GcGrouperSyncMembershipDao() {
+  }
+
+  /**
+   * get the cache of memberships by uuid, build it from the cache by syncGroupId and syncMemberId on first use
+   * @return the cache by uuid
+   */
+  private Map<String, GcGrouperSyncMembership> internal_membershipCacheById() {
+    if (this.internalCacheSyncMembershipsById == null) {
+      int initialCapacity = (int) Math.min(Integer.MAX_VALUE, Math.max(16L, (long) Math.ceil(this.internalCacheSyncMemberships.size() / 0.75d)));
+      Map<String, GcGrouperSyncMembership> cacheById = new HashMap<String, GcGrouperSyncMembership>(initialCapacity);
+      for (GcGrouperSyncMembership gcGrouperSyncMembership : this.internalCacheSyncMemberships.values()) {
+        if (gcGrouperSyncMembership.getId() != null) {
+          cacheById.put(gcGrouperSyncMembership.getId(), gcGrouperSyncMembership);
+        }
+      }
+      this.internalCacheSyncMembershipsById = cacheById;
+    }
+    return this.internalCacheSyncMembershipsById;
   }
 
   /**
@@ -160,7 +179,7 @@ public class GcGrouperSyncMembershipDao {
    */
   public int membershipDeleteAll(boolean deleteLogs) {
     this.internalCacheSyncMemberships.clear();
-    this.internalCacheSyncMembershipsById.clear();
+    this.internalCacheSyncMembershipsById = null;
     
     int rowDeleteCount = 0;
     
@@ -377,7 +396,7 @@ public class GcGrouperSyncMembershipDao {
    * @return the membership
    */
   public GcGrouperSyncMembership internal_membershipRetrieveFromCacheById(String gcGrouperSyncMembershipId) {
-    GcGrouperSyncMembership gcGrouperSyncMembership = this.internalCacheSyncMembershipsById.get(gcGrouperSyncMembershipId);
+    GcGrouperSyncMembership gcGrouperSyncMembership = this.internal_membershipCacheById().get(gcGrouperSyncMembershipId);
     return gcGrouperSyncMembership;
   }
 
@@ -387,7 +406,7 @@ public class GcGrouperSyncMembershipDao {
    * @return the membership
    */
   public GcGrouperSyncMembership membershipRetrieveById(String gcGrouperSyncMembershipId) {
-    GcGrouperSyncMembership gcGrouperSyncMembership = this.internalCacheSyncMembershipsById.get(gcGrouperSyncMembershipId);
+    GcGrouperSyncMembership gcGrouperSyncMembership = this.internal_membershipCacheById().get(gcGrouperSyncMembershipId);
     if (gcGrouperSyncMembership == null) {
       gcGrouperSyncMembership = internal_membershipRetrieveFromDbById(gcGrouperSyncMembershipId);
     }
@@ -592,7 +611,7 @@ public class GcGrouperSyncMembershipDao {
       this.internalCacheSyncMemberships.put(
           new MultiKey(gcGrouperSyncMembership.getGrouperSyncGroupId(), gcGrouperSyncMembership.getGrouperSyncMemberId()), gcGrouperSyncMembership);
     }
-    if (gcGrouperSyncMembership.getId() != null) { 
+    if (gcGrouperSyncMembership.getId() != null && this.internalCacheSyncMembershipsById != null) { 
       this.internalCacheSyncMembershipsById.put(gcGrouperSyncMembership.getId(), gcGrouperSyncMembership);
     }
   }
@@ -602,10 +621,10 @@ public class GcGrouperSyncMembershipDao {
    * @param gcGrouperSyncMembership
    */
   public void internal_membershipCacheDelete(GcGrouperSyncMembership gcGrouperSyncMembership) {
-    if (gcGrouperSyncMembership.getMembershipId() != null) {
+    if (gcGrouperSyncMembership.getGrouperSyncGroupId() != null && gcGrouperSyncMembership.getGrouperSyncMemberId() != null) {
       this.internalCacheSyncMemberships.remove(new MultiKey(gcGrouperSyncMembership.getGrouperSyncGroupId(), gcGrouperSyncMembership.getGrouperSyncMemberId()));
     }
-    if (gcGrouperSyncMembership.getId() != null) {
+    if (gcGrouperSyncMembership.getId() != null && this.internalCacheSyncMembershipsById != null) {
       this.internalCacheSyncMembershipsById.remove(gcGrouperSyncMembership.getId());
     }
     
@@ -621,17 +640,68 @@ public class GcGrouperSyncMembershipDao {
     
     // clear the cache
     this.internalCacheSyncMemberships.clear();
-    this.internalCacheSyncMembershipsById.clear();
+    this.internalCacheSyncMembershipsById = null;
     
-    List<GcGrouperSyncMembership> gcGrouperSyncMembershipList = new GcDbAccess().connectionName(this.getGcGrouperSync().getConnectionName())
-        .sql("select * from grouper_sync_membership where grouper_sync_id = ?").addBindVar(this.getGcGrouperSync().getId()).selectList(GcGrouperSyncMembership.class);
+    final List<GcGrouperSyncMembership> gcGrouperSyncMembershipList = new ArrayList<GcGrouperSyncMembership>();
+    final Map<Timestamp, Timestamp> timestampToSharedTimestamp = new HashMap<Timestamp, Timestamp>();
     
-    for (GcGrouperSyncMembership gcGrouperSyncMembership : gcGrouperSyncMembershipList) {
-      gcGrouperSyncMembership.setGrouperSync(this.getGcGrouperSync());
-      this.internal_membershipCacheAdd(gcGrouperSyncMembership);
-      gcGrouperSyncMembership.assignSyncReferences();
-    }
+    new GcDbAccess().connectionName(this.getGcGrouperSync().getConnectionName())
+        .sql("select * from grouper_sync_membership where grouper_sync_id = ?").addBindVar(this.getGcGrouperSync().getId())
+        .streamResults(true)
+        .callbackEntity(GcGrouperSyncMembership.class, new GcEntityCallback<GcGrouperSyncMembership>() {
+
+          @Override
+          public boolean callback(GcGrouperSyncMembership gcGrouperSyncMembership) throws Exception {
+            gcGrouperSyncMembership.setGrouperSync(GcGrouperSyncMembershipDao.this.getGcGrouperSync());
+            gcGrouperSyncMembership.setInTargetDb(sharedTrueFalse(gcGrouperSyncMembership.getInTargetDb()));
+            gcGrouperSyncMembership.setInTargetInsertOrExistsDb(sharedTrueFalse(gcGrouperSyncMembership.getInTargetInsertOrExistsDb()));
+            gcGrouperSyncMembership.setInTargetStart(sharedTimestamp(timestampToSharedTimestamp, gcGrouperSyncMembership.getInTargetStart()));
+            gcGrouperSyncMembership.setInTargetEnd(sharedTimestamp(timestampToSharedTimestamp, gcGrouperSyncMembership.getInTargetEnd()));
+            gcGrouperSyncMembership.setLastUpdated(sharedTimestamp(timestampToSharedTimestamp, gcGrouperSyncMembership.getLastUpdated()));
+            gcGrouperSyncMembership.setErrorTimestamp(sharedTimestamp(timestampToSharedTimestamp, gcGrouperSyncMembership.getErrorTimestamp()));
+            gcGrouperSyncMembership.setMetadataUpdated(sharedTimestamp(timestampToSharedTimestamp, gcGrouperSyncMembership.getMetadataUpdated()));
+            gcGrouperSyncMembership.assignSyncReferences();
+            gcGrouperSyncMembership.dbVersionReset();
+            GcGrouperSyncMembershipDao.this.internal_membershipCacheAdd(gcGrouperSyncMembership);
+            gcGrouperSyncMembershipList.add(gcGrouperSyncMembership);
+            return true;
+          }
+        });
+    
     return gcGrouperSyncMembershipList;
+  }
+
+  /**
+   * @param trueFalse T or F from the database
+   * @return the T or F constant if equal, else the input
+   */
+  private static String sharedTrueFalse(String trueFalse) {
+    if ("T".equals(trueFalse)) {
+      return "T";
+    }
+    if ("F".equals(trueFalse)) {
+      return "F";
+    }
+    return trueFalse;
+  }
+
+  /**
+   * many rows have the same timestamp (rows stored in the same millisecond), keep one object per value.  Nothing
+   * changes a sync membership Timestamp in place (it is replaced with a setter), so sharing them is safe
+   * @param timestampToSharedTimestamp
+   * @param timestamp
+   * @return the shared timestamp equal to this one, or this one if it is the first or null
+   */
+  private static Timestamp sharedTimestamp(Map<Timestamp, Timestamp> timestampToSharedTimestamp, Timestamp timestamp) {
+    if (timestamp == null) {
+      return null;
+    }
+    Timestamp sharedTimestamp = timestampToSharedTimestamp.get(timestamp);
+    if (sharedTimestamp == null) {
+      timestampToSharedTimestamp.put(timestamp, timestamp);
+      return timestamp;
+    }
+    return sharedTimestamp;
   }
 
   /**
@@ -1200,14 +1270,30 @@ public class GcGrouperSyncMembershipDao {
    * @return group ids and member ids
    */
   public List<Object[]> retrieveGroupIdMemberIdsWithErrorsAfterMillis(Timestamp errorTimestampCheckFrom) {
+    return retrieveGroupIdMemberIdsWithErrorsAfterMillis(errorTimestampCheckFrom, null);
+  }
+
+  public List<Object[]> retrieveGroupIdMemberIdsWithErrorsAfterMillis(Timestamp errorTimestampCheckFrom, Collection<String> errorCodes) {
     
     // Ignore membership problems if the membership is not in the target and if the member or group is not provisionable
+    if (errorCodes != null && errorCodes.isEmpty()) {
+      return new ArrayList<Object[]>();
+    }
+    String errorCodeSql = "gsms.error_code is not null";
+    if (errorCodes != null) {
+      errorCodeSql = "gsms.error_code in ( " + GrouperClientUtils.appendQuestions(errorCodes.size()) + " )";
+    }
     GcDbAccess gcDbAccess = new GcDbAccess().connectionName(this.getGcGrouperSync().getConnectionName())
         .sql("select gsg.group_id, gsm.member_id from grouper_sync_membership gsms, grouper_sync_group gsg, grouper_sync_member gsm "
-            + "where gsms.grouper_sync_id = ? and gsms.error_code is not null and gsms.grouper_sync_group_id = gsg.id and gsms.grouper_sync_member_id = gsm.id "
+            + "where gsms.grouper_sync_id = ? and " + errorCodeSql + " and gsms.grouper_sync_group_id = gsg.id and gsms.grouper_sync_member_id = gsm.id "
             + " and (gsms.in_target = 'T' or (gsg.provisionable = 'T' and gsm.provisionable = 'T' ) ) " 
             + (errorTimestampCheckFrom == null ? " and gsms.error_timestamp is not null" : " and gsms.error_timestamp >= ?"))
         .addBindVar(this.getGcGrouperSync().getId());
+    if (errorCodes != null) {
+      for (String errorCode : errorCodes) {
+        gcDbAccess.addBindVar(errorCode);
+      }
+    }
     if (errorTimestampCheckFrom != null) {
       gcDbAccess.addBindVar(errorTimestampCheckFrom);
     }

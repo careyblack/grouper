@@ -15,7 +15,7 @@ ${grouper:titleFromKeyAndText('viewSubjectPageTitle', grouperRequestContainer.su
                 <%@ include file="../subject/subjectTabs.jsp" %>
                 <p class="lead">${textContainer.text['subjectViewGroupsDescription'] }</p>
                 
-                <c:if test="${grouperRequestContainer.subjectContainer.guiSubject.isLocalEntityDisabled()}">
+                <c:if test="${grouperRequestContainer.subjectContainer.guiSubject.localEntityDisabled}">
                   <p class="lead" style="color: red">${textContainer.text['localEntityViewLocalEntityDisabled'] }
                 </c:if>
                 
@@ -37,7 +37,7 @@ ${grouper:titleFromKeyAndText('viewSubjectPageTitle', grouperRequestContainer.su
                     </div>
 
                     <div class="span3"><input type="submit" aria-controls="subjectFilterResultsId" class="btn"  id="filterSubmitId" value="${textContainer.textEscapeDouble['subjectApplyFilterButton'] }"
-                        onclick="ajax('../app/UiV2Subject.filter?subjectId=${grouperRequestContainer.subjectContainer.guiSubject.subject.id}&sourceId=${grouperRequestContainer.subjectContainer.guiSubject.subject.sourceId}', {formIds: 'groupFilterFormId', formIdsOptional: 'groupPagingFormId'}); return false;"> 
+                        onclick="ajax('../app/UiV2Subject.filter?subjectId=${grouper:escapeUrl(grouperRequestContainer.subjectContainer.guiSubject.subject.id)}&sourceId=${grouper:escapeUrl(grouperRequestContainer.subjectContainer.guiSubject.subject.sourceId)}', {formIds: 'groupFilterFormId', formIdsOptional: 'groupPagingFormId'}); return false;"> 
                       <a class="btn" role="button" onclick="$('#people-filter').val(''); $('#table-filter').val(''); $('#filterSubmitId').click(); return false;">${textContainer.text['subjectResetButton'] }</a>
                     </div>
                     

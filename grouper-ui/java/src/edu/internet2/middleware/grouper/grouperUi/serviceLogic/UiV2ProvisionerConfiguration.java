@@ -15,6 +15,7 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.logging.Log;
 
+import edu.internet2.middleware.grouper.app.config.ConfigurationTypeLoader;
 import edu.internet2.middleware.grouper.Group;
 import edu.internet2.middleware.grouper.GroupFinder;
 import edu.internet2.middleware.grouper.GrouperSession;
@@ -100,11 +101,31 @@ public class UiV2ProvisionerConfiguration {
   }
 
   /**
-   * start diagnostics
+   * show the diagnostics settings screen.  GRP-7503: this is reached by navigation (it is in the url),
+   * so it only shows the form and never runs diagnostics.  The form runs them with diagnosticsSubmit
    * @param request
    * @param response
    */
   public void diagnostics(HttpServletRequest request, HttpServletResponse response) {
+    diagnosticsHelper(request, response, false);
+  }
+  
+  /**
+   * run diagnostics from the diagnostics settings form (ajax)
+   * @param request
+   * @param response
+   */
+  public void diagnosticsSubmit(HttpServletRequest request, HttpServletResponse response) {
+    diagnosticsHelper(request, response, true);
+  }
+  
+  /**
+   * show the diagnostics settings screen, or run diagnostics
+   * @param request
+   * @param response
+   * @param runDiagnostics true to run diagnostics with the settings from the form, false to only show the form
+   */
+  private void diagnosticsHelper(HttpServletRequest request, HttpServletResponse response, boolean runDiagnostics) {
     
     final Subject loggedInSubject = GrouperUiFilter.retrieveSubjectLoggedIn();
     
@@ -123,7 +144,10 @@ public class UiV2ProvisionerConfiguration {
       
       ProvisionerConfigurationContainer provisionerConfigurationContainer = GrouperRequestContainer.retrieveFromRequestOrCreate().getProvisionerConfigurationContainer();
       
-      if (!provisionerConfigurationContainer.isCanViewProvisionerConfiguration()) {
+      // diagnostics runs the provisioner against its target with Grouper's credentials (and can write to it),
+      // so it needs the same wheel/root rule as runFullSync and the Diagnostics menu item, not just
+      // "can view some provisioner".  Check before the provisionerConfigId is read
+      if (!provisionerConfigurationContainer.isCanEditProvisionerConfiguration()) {
         throw new RuntimeException("Not allowed!!!!!");
       }
       
@@ -152,7 +176,7 @@ public class UiV2ProvisionerConfiguration {
       provisionerConfigurationContainer.setGuiProvisionerConfiguration(guiProvisioningConfiguration);
 
       String initted = request.getParameter("provisionerInitted");
-      if (!GrouperUtil.booleanValue(initted, false)) {
+      if (!runDiagnostics || !GrouperUtil.booleanValue(initted, false)) {
         
         grouperProvisioningDiagnosticsContainer.initFromConfiguration();
         guiResponseJs.addAction(GuiScreenAction.newInnerHtmlFromJsp("#grouperMainContentDivId", 
@@ -324,7 +348,10 @@ public class UiV2ProvisionerConfiguration {
       
       ProvisionerConfigurationContainer provisionerConfigurationContainer = GrouperRequestContainer.retrieveFromRequestOrCreate().getProvisionerConfigurationContainer();
       
-      if (!provisionerConfigurationContainer.isCanViewProvisionerConfiguration()) {
+      // diagnostics runs the provisioner against its target with Grouper's credentials (and can write to it),
+      // so it needs the same wheel/root rule as runFullSync and the Diagnostics menu item, not just
+      // "can view some provisioner".  Check before the provisionerConfigId is read
+      if (!provisionerConfigurationContainer.isCanEditProvisionerConfiguration()) {
         throw new RuntimeException("Not allowed!!!!!");
       }
       
@@ -1174,8 +1201,9 @@ public class UiV2ProvisionerConfiguration {
         }
         
         if (!skipStartWith && StringUtils.isNotBlank(provisionerStartWithClass)) {
-          Class<ProvisionerStartWithBase> startWithKlass = (Class<ProvisionerStartWithBase>) GrouperUtil.forName(provisionerStartWithClass);
-          ProvisionerStartWithBase provisionerStartWith = (ProvisionerStartWithBase) GrouperUtil.newInstance(startWithKlass);
+          // SECURITY: the type comes from the request; only a ProvisionerStartWithBase class is loaded (not initialized
+          // first) and created
+          ProvisionerStartWithBase provisionerStartWith = ConfigurationTypeLoader.newInstance(provisionerStartWithClass, ProvisionerStartWithBase.class);
           provisionerStartWith.setConfigId(provisionerConfigId);
           
           provisionerStartWith.populateConfigurationValuesFromUi(request);
@@ -1249,8 +1277,9 @@ public class UiV2ProvisionerConfiguration {
         // once the start with submit is done
         if (!skipStartWith && StringUtils.isNotBlank(previousProvisionerStartWithClass) && StringUtils.isBlank(provisionerStartWithClass)) {
           
-          Class<ProvisionerStartWithBase> previousStartWithKlass = (Class<ProvisionerStartWithBase>) GrouperUtil.forName(previousProvisionerStartWithClass);
-          ProvisionerStartWithBase previousProvisionerStartWith = (ProvisionerStartWithBase) GrouperUtil.newInstance(previousStartWithKlass);
+          // SECURITY: the type comes from the request; only a ProvisionerStartWithBase class is loaded (not initialized
+          // first) and created
+          ProvisionerStartWithBase previousProvisionerStartWith = ConfigurationTypeLoader.newInstance(previousProvisionerStartWithClass, ProvisionerStartWithBase.class);
           
           provisionerConfigurationContainer.setProvisionerStartWith(previousProvisionerStartWith);
           
@@ -1377,8 +1406,9 @@ public class UiV2ProvisionerConfiguration {
       
       
       if (StringUtils.isNotBlank(provisionerStartWithClass) && !StringUtils.equals("empty", provisionerStartWithClass)) {
-        Class<ProvisionerStartWithBase> startWithKlass = (Class<ProvisionerStartWithBase>) GrouperUtil.forName(provisionerStartWithClass);
-        ProvisionerStartWithBase provisionerStartWith = (ProvisionerStartWithBase) GrouperUtil.newInstance(startWithKlass);
+        // SECURITY: the type comes from the request; only a ProvisionerStartWithBase class is loaded (not initialized
+        // first) and created
+        ProvisionerStartWithBase provisionerStartWith = ConfigurationTypeLoader.newInstance(provisionerStartWithClass, ProvisionerStartWithBase.class);
         provisionerStartWith.setConfigId(provisionerConfigId);
         
         provisionerStartWith.populateConfigurationValuesFromUi(request);

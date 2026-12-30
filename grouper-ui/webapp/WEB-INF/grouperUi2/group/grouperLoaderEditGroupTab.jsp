@@ -161,7 +161,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                       </c:if>
                         &nbsp;
                         <a class="btn btn-cancel" role="button"
-                          onclick="return guiV2link('operation=UiV2GrouperLoader.loader?groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
+                          onclick="return guiV2link('operation=UiV2GrouperLoader.loader&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
                           >${textContainer.text['grouperLoaderEditButtonCancel'] }</a>
                       </div>
                     </div>
@@ -377,7 +377,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                                         <div>
                                           <label class="checkbox">
                                             <input type="checkbox" disabled="disabled"
-                                              <c:if test="${defaultChecked.contains(','.concat(sourceConfig.id).concat(','))}">checked="checked"</c:if>
+                                              <c:if test="${fn:contains(defaultChecked, grouper:concat3(',', sourceConfig.id, ','))}">checked="checked"</c:if>
                                             />
                                             ${grouper:escapeHtml(sourceConfig.name)}
                                           </label>
@@ -394,7 +394,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                                         <div>
                                           <label class="checkbox">
                                             <input type="checkbox" name="grouperLoaderSubjectSourceId_${grouper:escapeHtml(sourceConfig.id)}" value="true"
-                                              <c:if test="${editChecked.contains(','.concat(sourceConfig.id).concat(','))}">checked="checked"</c:if>
+                                              <c:if test="${fn:contains(editChecked, grouper:concat3(',', sourceConfig.id, ','))}">checked="checked"</c:if>
                                             />
                                             ${grouper:escapeHtml(sourceConfig.name)}
                                           </label>
@@ -409,7 +409,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                                       <div>
                                         <label class="checkbox">
                                           <input type="checkbox" disabled="disabled"
-                                            <c:if test="${defaultChecked.contains(','.concat(sourceConfig.id).concat(','))}">checked="checked"</c:if>
+                                            <c:if test="${fn:contains(defaultChecked, grouper:concat3(',', sourceConfig.id, ','))}">checked="checked"</c:if>
                                           />
                                           ${grouper:escapeHtml(sourceConfig.name)}
                                         </label>
@@ -1296,7 +1296,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                         </c:if>
   
                         <c:if test="${grouperRequestContainer.grouperLoaderContainer.editLoaderShowFields}">
-                          <c:if test="${grouperRequestContainer.grouperLoaderContainer.isLoaderGroup() == true}">
+                          <c:if test="${grouperRequestContainer.grouperLoaderContainer.loaderGroup == true}">
                             <tr>
                               <td style="vertical-align: top; white-space: nowrap;"><strong><label for="editLoaderScheduleJobId">${textContainer.text['grouperLoaderScheduleJob']}</label></strong></td>
                               <td>
@@ -1324,7 +1324,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                             onclick="ajax('../app/UiV2GrouperLoader.editGrouperLoaderSave', {formIds: 'editLoaderFormId'}); return false;"> 
                             &nbsp; 
                             <a class="btn btn-cancel" role="button" 
-                              onclick="return guiV2link('operation=UiV2GrouperLoader.loader?groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
+                              onclick="return guiV2link('operation=UiV2GrouperLoader.loader&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
                               >${textContainer.text['grouperLoaderEditButtonCancel'] }</a>
                           </td>
                         </c:if>
@@ -1337,7 +1337,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                               onclick="ajax('../app/UiV2GrouperLoader.editGrouperLoaderAnalyze', {formIds: 'editLoaderFormId'}); return false;"> 
                               &nbsp; 
                               <a class="btn btn-cancel" role="button"
-                                onclick="return guiV2link('operation=UiV2GrouperLoader.loader?groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
+                                onclick="return guiV2link('operation=UiV2GrouperLoader.loader&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
                                 >${textContainer.text['grouperLoaderEditButtonCancel'] }</a>
                             </td>
                             
@@ -1349,7 +1349,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                               onclick="ajax('../app/UiV2GrouperLoader.editGrouperLoaderSave', {formIds: 'editLoaderFormId'}); return false;"> 
                               &nbsp; 
                               <a class="btn btn-cancel" role="button" 
-                                onclick="return guiV2link('operation=UiV2GrouperLoader.loader?groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
+                                onclick="return guiV2link('operation=UiV2GrouperLoader.loader&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
                                 >${textContainer.text['grouperLoaderEditButtonCancel'] }</a>
                             </td>
                             
@@ -1360,7 +1360,7 @@ ${grouper:titleFromKeyAndText('groupLoaderPageTitle', grouperRequestContainer.gr
                               onclick="ajax('../app/UiV2GrouperLoader.editGrouperLoaderSave', {formIds: 'editLoaderFormId'}); return false;"> 
                               &nbsp; 
                               <a class="btn btn-cancel" role="button" 
-                                onclick="return guiV2link('operation=UiV2GrouperLoader.loader?groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
+                                onclick="return guiV2link('operation=UiV2GrouperLoader.loader&groupId=${grouperRequestContainer.groupContainer.guiGroup.group.id}'); return false;"
                                 >${textContainer.text['grouperLoaderEditButtonCancel'] }</a>
                             </td>
                           </c:if>

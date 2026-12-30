@@ -33,6 +33,7 @@ import edu.internet2.middleware.grouper.app.daemon.GrouperDaemonOtherJobProvisio
 import edu.internet2.middleware.grouper.app.daemon.GrouperDaemonProvisioningIncrementalSyncConfiguration;
 import edu.internet2.middleware.grouper.app.duo.DuoProvisionerConfiguration;
 import edu.internet2.middleware.grouper.app.duo.role.DuoRoleProvisionerConfiguration;
+import edu.internet2.middleware.grouper.app.emma.EmmaProvisionerConfiguration;
 import edu.internet2.middleware.grouper.app.freshServiceAgent.FreshAgentProvisionerConfiguration;
 import edu.internet2.middleware.grouper.app.freshServiceRequester.FreshRequesterProvisionerConfiguration;
 import edu.internet2.middleware.grouper.app.genericProvisioner.GenericProvisionerConfiguration;
@@ -51,6 +52,7 @@ import edu.internet2.middleware.grouper.app.remedyV2.digitalMarketplace.DigitalM
 import edu.internet2.middleware.grouper.app.scim2Provisioning.GrouperScim2Configuration;
 import edu.internet2.middleware.grouper.app.sqlProvisioning.SqlProvisionerConfiguration;
 import edu.internet2.middleware.grouper.app.jamf.JamfProvisioningConfiguration;
+import edu.internet2.middleware.grouper.app.libreChat.LibreChatProvisioningConfiguration;
 import edu.internet2.middleware.grouper.app.smartsheet.SmartsheetProvisioningConfiguration;
 import edu.internet2.middleware.grouper.app.teamDynamix.TeamDynamixProvisionerConfiguration;
 import edu.internet2.middleware.grouper.app.truefoundry.TrueFoundryProvisioningConfiguration;
@@ -118,6 +120,7 @@ public abstract class ProvisioningConfiguration extends GrouperConfigurationModu
     configClassNamesList.add(CCureProvisioningConfiguration.class.getName());
     configClassNamesList.add(DuoProvisionerConfiguration.class.getName());
     configClassNamesList.add(DuoRoleProvisionerConfiguration.class.getName());
+    configClassNamesList.add(EmmaProvisionerConfiguration.class.getName());
     configClassNamesList.add(FreshAgentProvisionerConfiguration.class.getName());
     configClassNamesList.add(FreshRequesterProvisionerConfiguration.class.getName());
     configClassNamesList.add(GenericProvisionerConfiguration.class.getName());
@@ -135,6 +138,7 @@ public abstract class ProvisioningConfiguration extends GrouperConfigurationModu
     configClassNamesList.add(TeamDynamixProvisionerConfiguration.class.getName());
     configClassNamesList.add(TrueFoundryProvisioningConfiguration.class.getName());
     configClassNamesList.add(JamfProvisioningConfiguration.class.getName());
+    configClassNamesList.add(LibreChatProvisioningConfiguration.class.getName());
     configClassNamesList.add(DropboxProvisioningConfiguration.class.getName());
     configClassNamesList.add(SmartsheetProvisioningConfiguration.class.getName());
     configClassNamesList.add(BoxProvisionerConfiguration.class.getName());

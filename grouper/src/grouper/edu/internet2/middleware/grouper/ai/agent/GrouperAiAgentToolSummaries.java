@@ -41,6 +41,10 @@ public class GrouperAiAgentToolSummaries {
     summary("attribute_def_name_find", "Find attribute definition names, by part of the name or "
         + "by the exact name.");
 
+    summary("attribute_def_find", "Find attribute definitions, by part of the name, exact name or "
+        + "folder, with their type, value type and what they can be assigned to, and optionally "
+        + "their attribute names.");
+
     summary("group_find", "Find groups by name, folder, uuid or attribute value.  "
         + "FIND_BY_GROUP_NAME_APPROXIMATE is the usual search.");
 
@@ -53,8 +57,9 @@ public class GrouperAiAgentToolSummaries {
     summary("audit_get", "Get audit log entries, filtered by type, group, folder, subject, who "
         + "acted, and date range.  50 at a time by default.");
 
-    summary("privilege_get", "Get the privileges on a group or a folder, optionally for one "
-        + "subject or one privilege.  Give groupName or stemName, not both.");
+    summary("privilege_get", "Get the privileges on a group, a folder or an attribute definition, "
+        + "optionally for one subject or one privilege.  Give one of groupName, stemName or "
+        + "attributeDefName.");
 
     summary("entity_get_groups", "Find the groups a subject is a member of, or has a privilege "
         + "on.");
@@ -75,6 +80,10 @@ public class GrouperAiAgentToolSummaries {
     summary("group_has_member", "Check whether subjects are members of a group, now or at a "
         + "point in time.");
 
+    summary("membership_trace", "Explain why a subject is a member of a group, or has a "
+        + "privilege on a group, folder or attribute definition: the paths through nested groups and composites, "
+        + "in one call.  Past memberships and a timeline only when asked for (slow).");
+
     summary("institutional_tools", "Run this institution's own tools (GSH templates): action "
         + "'schema' with a template's configId gives its inputs, then 'execute' runs it.");
     keptFrom("institutional_tools", GrouperMcpInstitutionalTools.AVAILABLE_TEMPLATES);
@@ -83,6 +92,17 @@ public class GrouperAiAgentToolSummaries {
         + "done, which is not always the tool which looks closest.  Read one with action 'get' "
         + "before acting when it covers the task.");
     keptFrom(GrouperMcpRecipeTool.RECIPE_TOOL_NAME, GrouperMcpRecipeTool.AVAILABLE_RECIPES);
+
+    summary("attribute_def_action", "View (action 'get') or change the actions of an attribute "
+        + "definition and which actions imply which.  Removing an action used by assignments needs "
+        + "alsoDeleteAssignments true.");
+
+    summary("attribute_def_scope", "View (action 'get') or change the scopes which limit where an "
+        + "attribute definition's attributes can be assigned: inFolder, folderSubtree, nameEquals, "
+        + "sourceId, requiresAttribute.");
+
+    summary("attribute_def_name_implication", "View (action 'get') or change which attribute "
+        + "names imply which, for permission attribute definitions.");
 
     // readwrite
 
@@ -95,7 +115,8 @@ public class GrouperAiAgentToolSummaries {
         + "replace what is there.");
 
     summary("privilege_assign", "Grant (allowed true) or revoke (allowed false) one privilege on "
-        + "a group or a folder for a subject.  Give groupName or stemName, not both.");
+        + "a group, a folder or an attribute definition (privilegeType attrDef) for a subject.  Give "
+        + "one of groupName, stemName or attributeDefName.");
 
     summary("group_remove_member", "Remove subjects from a group.");
 
@@ -108,7 +129,23 @@ public class GrouperAiAgentToolSummaries {
     summary("group_delete", "Permanently delete a group.");
 
     summary("group_save", "Create or change a group, its types, composite, eligibility "
-        + "requirements and provisioning, or rename or move it.  Only the fields given change.");
+        + "requirements and provisioning, or rename or move it.  Only the fields given change.  "
+        + "Also makes a group a scripted (JEXL) group, and previews a script first.");
+
+    summary("attribute_def_save", "Create an attribute definition, or change its description, "
+        + "value type, multi valued, multi assignable and what it can be assigned to.  Only the "
+        + "fields given change.");
+
+    summary("attribute_def_name_save", "Create an attribute name under an attribute definition, "
+        + "or change its display name and description.  Only the fields given change.");
+
+    summary("attribute_def_delete", "Permanently delete an attribute definition.  If it has "
+        + "attribute names or assignments, nothing is deleted unless alsoDeleteNamesAndAssignments "
+        + "is true, and the error says what would go.");
+
+    summary("attribute_def_name_delete", "Permanently delete an attribute name.  If it is "
+        + "assigned anywhere, nothing is deleted unless alsoDeleteAssignments is true, and the "
+        + "error says what would go.");
 
     // sql
 
@@ -136,6 +173,10 @@ public class GrouperAiAgentToolSummaries {
 
     summary("admin_daemon_names", "Find daemon job names.  Each word is matched anywhere in the "
         + "name, all must match, and % is a wildcard.");
+
+    summary("admin_daemon_status", "Get whether daemon jobs are enabled or disabled, from config "
+        + "and the Quartz trigger state, with their schedule, next and previous run, and whether "
+        + "they are running.  Give jobName or searchString.");
 
     summary("ldap", "Search an LDAP directory configured in Grouper: action "
         + "'listExternalSystems' first, then 'filter' with an LDAP filter.");

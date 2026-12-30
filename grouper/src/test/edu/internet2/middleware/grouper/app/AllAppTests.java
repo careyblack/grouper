@@ -26,9 +26,12 @@ import edu.internet2.middleware.grouper.app.externalSystem.AllExternalSystemTest
 import edu.internet2.middleware.grouper.app.gsh.AllGshTests;
 import edu.internet2.middleware.grouper.app.ldapToSql.AllLdapToSqlTests;
 import edu.internet2.middleware.grouper.app.loader.AllLoaderTests;
+import edu.internet2.middleware.grouper.app.membershipRequire.AllMembershipRequireTests;
+import edu.internet2.middleware.grouper.app.morphString.AllMorphStringTests;
 import edu.internet2.middleware.grouper.app.messaging.AllAppMessagingTests;
 import edu.internet2.middleware.grouper.app.messaging.MessageConsumerDaemonTest;
 import edu.internet2.middleware.grouper.app.provisioning.AllProvisioningTests;
+import edu.internet2.middleware.grouper.app.provisioningExamples.AllProvisioningExamplesTests;
 import edu.internet2.middleware.grouper.app.reports.AllReportsTests;
 import edu.internet2.middleware.grouper.app.serviceLifecycle.AllServiceLifecycleTests;
 import edu.internet2.middleware.grouper.app.sqlProvisioning.AllSqlProvisioningTests;
@@ -40,6 +43,14 @@ import edu.internet2.middleware.grouper.app.usdu.AllUsduTests;
 import edu.internet2.middleware.grouper.cfg.GrouperConfig;
 import junit.framework.Test;
 import junit.framework.TestSuite;
+import edu.internet2.middleware.grouper.app.browser.AllBrowserTests;
+import edu.internet2.middleware.grouper.app.config.AllConfigTests;
+import edu.internet2.middleware.grouper.app.graph.AllGraphTests;
+import edu.internet2.middleware.grouper.app.grouperTypes.AllGrouperTypesTests;
+import edu.internet2.middleware.grouper.app.gshTemplateProvisioner.AllGshTemplateProvisionerTests;
+import edu.internet2.middleware.grouper.app.jexlTester.AllJexlTesterTests;
+import edu.internet2.middleware.grouper.app.teamDynamix.AllTeamDynamixTests;
+import edu.internet2.middleware.grouper.app.workflow.AllWorkflowTests;
 
 
 /**
@@ -66,18 +77,29 @@ public class AllAppTests {
     
     suite.addTest(AllAppMessagingTests.suite());
     suite.addTest(AllAttestationTests.suite());
+    suite.addTest(AllBrowserTests.suite());
+    suite.addTest(AllConfigTests.suite());
     suite.addTest(AllDeprovisioningTests.suite());
     suite.addTest(AllExternalSystemTests.suite());
+    suite.addTest(AllGraphTests.suite());
+    suite.addTest(AllGrouperTypesTests.suite());
+    suite.addTest(AllGshTemplateProvisionerTests.suite());
+    suite.addTest(AllJexlTesterTests.suite());
+    suite.addTest(AllMembershipRequireTests.suite());
+    suite.addTest(AllMorphStringTests.suite());
     suite.addTest(AllLdapToSqlTests.suite());
+    suite.addTest(AllProvisioningExamplesTests.suite());
     suite.addTest(AllProvisioningTests.suite());
     suite.addTest(AllReportsTests.suite());
     suite.addTest(AllServiceLifecycleTests.suite());
     suite.addTest(AllSqlProvisioningTests.suite());
     suite.addTest(AllSubjectSourceTests.suite());
     suite.addTest(AllSyncToGrouperTests.suite());
+    suite.addTest(AllTeamDynamixTests.suite());
     suite.addTest(AllUsduTests.suite());
     suite.addTest(AllUpgradeTasksTests.suite());
     suite.addTest(AllDaemonTests.suite());
+    suite.addTest(AllWorkflowTests.suite());
     return suite;
   }
 

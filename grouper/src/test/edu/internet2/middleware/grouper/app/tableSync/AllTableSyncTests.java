@@ -32,6 +32,10 @@ public class AllTableSyncTests {
     TestSuite suite = new TestSuite(
         "Test for edu.internet2.middleware.grouper.app.loader");
     //$JUnit-BEGIN$
+    suite.addTestSuite(GcGrouperSyncMemberDbVersionTest.class);
+    suite.addTestSuite(GcGrouperSyncMembershipDaoCacheTest.class);
+    suite.addTestSuite(GcGrouperSyncMembershipDaoSharedStringsTest.class);
+    suite.addTestSuite(GcGrouperSyncMembershipDbVersionTest.class);
     suite.addTestSuite(ProvisioningToSyncTest.class);
     suite.addTestSuite(TableSyncGroupMetadataTest.class);
     suite.addTestSuite(TableSyncTest.class);

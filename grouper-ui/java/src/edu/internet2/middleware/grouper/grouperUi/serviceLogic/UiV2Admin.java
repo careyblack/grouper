@@ -65,6 +65,7 @@ import edu.internet2.middleware.grouper.GrouperSession;
 import edu.internet2.middleware.grouper.cfg.dbConfig.GrouperConfigHibernate;
 import edu.internet2.middleware.grouper.SubjectFinder;
 import edu.internet2.middleware.grouper.app.daemon.GrouperDaemonConfiguration;
+import edu.internet2.middleware.grouper.app.loader.GrouperDaemonUtils;
 import edu.internet2.middleware.grouper.app.loader.GrouperLoader;
 import edu.internet2.middleware.grouper.app.loader.db.Hib3GrouperLoaderLog;
 import edu.internet2.middleware.grouper.audit.AuditEntry;
@@ -231,7 +232,8 @@ public class UiV2Admin extends UiServiceLogicBase {
   
       GuiResponseJs guiResponseJs = GuiResponseJs.retrieveGuiResponseJs();
   
-      if (!daemonJobsHelper(request, response)) {
+      // GRP-7503: this screen is reached by navigation (the url), so it never runs a job action
+      if (!daemonJobsHelper(request, response, false)) {
         return;
       }
       
@@ -269,7 +271,7 @@ public class UiV2Admin extends UiServiceLogicBase {
       guiResponseJs.addAction(GuiScreenAction.newFormFieldValue("daemonJobsFilterShowExtendedResults", ""));
       
       //get the unfiltered jobs
-      if (!daemonJobsHelper(request, response)) {
+      if (!daemonJobsHelper(request, response, false)) {
         return;
       }
       
@@ -296,7 +298,7 @@ public class UiV2Admin extends UiServiceLogicBase {
   
       grouperSession = GrouperSession.start(loggedInSubject);
   
-      if (!daemonJobsHelper(request, response)) {
+      if (!daemonJobsHelper(request, response, true)) {
         return;
       }
       
@@ -327,9 +329,11 @@ public class UiV2Admin extends UiServiceLogicBase {
    * show daemon jobs screen
    * @param request
    * @param response
+   * @param performAction true to run the action/jobName request params (run now, disable, enable, failsafe approve).
+   * Only daemonJobsSubmit (ajax) passes true, so a daemonJobs url with those params does not change anything
    * @return true if ok, false if not allowed
    */
-  private boolean daemonJobsHelper(HttpServletRequest request, HttpServletResponse response) {
+  private boolean daemonJobsHelper(HttpServletRequest request, HttpServletResponse response, boolean performAction) {
         
     //initialize the bean
     GrouperRequestContainer.retrieveFromRequestOrCreate();
@@ -347,7 +351,7 @@ public class UiV2Admin extends UiServiceLogicBase {
       {
         String action = request.getParameter("action");
         String jobName = request.getParameter("jobName");
-        if (!StringUtils.isEmpty(action) && !StringUtils.isEmpty(jobName)) {
+        if (performAction && !StringUtils.isEmpty(action) && !StringUtils.isEmpty(jobName)) {
           if (!isJobNameValid(jobName)) {
             throw new RuntimeException("Invalid job name '" + jobName + "'");
           }
@@ -370,6 +374,23 @@ public class UiV2Admin extends UiServiceLogicBase {
             auditEntry.setDescription("Enabled daemon job " + jobName);
             daemonJobSaveAudit(auditEntry);
             guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.success, TextContainer.retrieveFromRequest().getText().get("daemonJobEnabledSuccess")));
+          } else if ("stop".equals(action)) {
+            // stop the run the user picked, by its grouper_loader_log id, so a later run of the job is never stopped
+            String loaderLogId = request.getParameter("loaderLogId");
+            if (!GrouperDaemonUtils.isLoaderLogIdValid(loaderLogId)) {
+              throw new RuntimeException("Invalid loaderLogId");
+            }
+            // not GrouperLoader.isJobRunning(), which also needs a recent last_updated in grouper_loader_log, and jobs
+            // without a heartbeat do not update that while they run
+            if (!GrouperDaemonUtils.isRunInProgress(jobName, loaderLogId)) {
+              guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error, TextContainer.retrieveFromRequest().getText().get("daemonJobStopButNotRunning")));
+            } else {
+              GrouperDaemonUtils.requestStopJob(loaderLogId);
+              AuditEntry auditEntry = new AuditEntry(AuditTypeBuiltin.DAEMON_JOB_STOP, "jobName", jobName);
+              auditEntry.setDescription("Stopped running daemon job " + jobName + ", grouper_loader_log id " + loaderLogId);
+              daemonJobSaveAudit(auditEntry);
+              guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.success, TextContainer.retrieveFromRequest().getText().get("daemonJobStopRequestedSuccess")));
+            }
           } else if ("failsafeApprove".equals(action)) {
             GrouperFailsafe.assignApproveNextRun(jobName);
             guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.success, TextContainer.retrieveFromRequest().getText().get("failsafeApproved")));
@@ -570,7 +591,15 @@ public class UiV2Admin extends UiServiceLogicBase {
       if (!daemonJobsAllowed()) {
         return;
       }
-      
+
+      //only a sysadmin can add a daemon, so do not show or submit the form for a non sysadmin,
+      //e.g. from a bookmarked or typed URL (the save also refuses it)
+      if (!GrouperRequestContainer.retrieveFromRequestOrCreate().getAdminContainer().isCanAddDaemon()) {
+        guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error,
+            edu.internet2.middleware.grouper.app.daemon.GrouperDaemonCodeAuthorization.NOT_ALLOWED_MESSAGE));
+        return;
+      }
+
       String daemonConfigType = request.getParameter("daemonConfigType");
       String daemonConfigId = request.getParameter("daemonConfigId");
       String enable = request.getParameter("daemonConfigEnable");
@@ -653,7 +682,15 @@ public class UiV2Admin extends UiServiceLogicBase {
       if (!daemonJobsAllowed()) {
         return;
       }
-      
+
+      //only a sysadmin can add a daemon, so do not show or submit the form for a non sysadmin,
+      //e.g. from a bookmarked or typed URL (the save also refuses it)
+      if (!GrouperRequestContainer.retrieveFromRequestOrCreate().getAdminContainer().isCanAddDaemon()) {
+        guiResponseJs.addAction(GuiScreenAction.newMessage(GuiMessageType.error,
+            edu.internet2.middleware.grouper.app.daemon.GrouperDaemonCodeAuthorization.NOT_ALLOWED_MESSAGE));
+        return;
+      }
+
       String daemonConfigType = request.getParameter("daemonConfigType");
       String daemonConfigId = request.getParameter("daemonConfigId");
       String enable = request.getParameter("daemonConfigEnable");
@@ -1096,46 +1133,10 @@ public class UiV2Admin extends UiServiceLogicBase {
         ganttJob.put("url", "?operation=UiV2Group.viewGroup&groupId=" + log.getGroupUuid());
       }
 
-      StringBuilder tooltipBuilder = new StringBuilder()
-        .append(log.getJobName())
-        .append("<br/>")
-        .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipStatus"))
-        .append(": ").append(log.getStatus())
-        .append("<br/>")
-        .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipStarted"))
-        .append(": ").append(ganttJob.get("startDateString"));
-      if (log.getEndedTime() != null) {
-        tooltipBuilder.append("<br/>")
-        .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipFinished"))
-        .append(": " + ganttJob.get("endDateString"));
-        if (log.getStartedTime() != null) {
-          Duration duration = Duration.between(log.getStartedTime().toInstant(), log.getEndedTime().toInstant());
-          tooltipBuilder.append("<br/>")
-              .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipElapsed"))
-              .append(":" + duration.getSeconds() + " ")
-              .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipSecondsSuffix"))
-          ;
-        }
-      } else if (log.getLastUpdated() != null) {
-        // no end date but still in progress, so show the last updated time
-        tooltipBuilder.append("<br/>")
-              .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipLastUpdated"))
-              .append(": " + ganttJob.get("lastUpdatedDateString"));
-      }
-      tooltipBuilder.append("<br/>")
-        .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipInsertPrefix"))
-        .append(":" + log.getInsertCount())
-        .append(" ")
-        .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipUpdatePrefix"))
-        .append(":" + log.getUpdateCount())
-        .append(" ")
-        .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipDeletePrefix"))
-        .append(":" + log.getDeleteCount())
-        .append(" ")
-        .append(TextContainer.retrieveFromRequest().getText().get("adminJobHistoryTooltipTotalPrefix"))
-        .append(":" + log.getTotalCount());
-
-      ganttJob.put("tooltip", tooltipBuilder.toString());
+      // job name and status are stored data (a group loader job name holds the group name):
+      // UiV2AdminJobHistoryTooltip escapes them, the browser inserts the tooltip as HTML
+      ganttJob.put("tooltip", UiV2AdminJobHistoryTooltip.tooltipHtml(log, ganttJob.get("startDateString"),
+          ganttJob.get("endDateString"), ganttJob.get("lastUpdatedDateString"), TextContainer.retrieveFromRequest().getText()));
 
       ganttJobs.addPOJO(ganttJob);
       if (!ganttJobNameSet.contains(jobShortName)) {
@@ -1184,6 +1185,12 @@ public class UiV2Admin extends UiServiceLogicBase {
     try {
       grouperSession = GrouperSession.start(loggedInSubject);
       
+      //if the user is allowed: check before the job and the actions menu are rendered, so a user who
+      //cannot see daemon jobs cannot see a job's state and actions menu
+      if (!daemonJobsAllowed()) {
+        return;
+      }
+
       String jobName = request.getParameter("jobName");
       
       AdminContainer adminContainer = GrouperRequestContainer.retrieveFromRequestOrCreate().getAdminContainer();
@@ -1433,6 +1440,13 @@ public class UiV2Admin extends UiServiceLogicBase {
     try {
       grouperSession = GrouperSession.start(loggedInSubject);
       
+      //if the user is allowed: check before the job lookup and before the logs page and the actions
+      //menu are rendered, so a user who cannot see daemon jobs cannot probe job names or see a job's
+      //state and actions menu
+      if (!daemonJobsAllowed()) {
+        return;
+      }
+
       String jobName = request.getParameter("jobName");
       if (!isJobNameValid(jobName)) {
         throw new RuntimeException("Invalid job name '" + jobName + "'");
@@ -1494,6 +1508,12 @@ public class UiV2Admin extends UiServiceLogicBase {
 
     try {
       grouperSession = GrouperSession.start(loggedInSubject);
+
+      //if the user is allowed: same check as viewPerformanceChartResults and viewLogs, so a user who
+      //cannot see daemon jobs cannot probe job names or see a job's state and actions menu
+      if (!daemonJobsAllowed()) {
+        return;
+      }
 
       String jobName = request.getParameter("jobName");
       if (!isJobNameValid(jobName)) {
